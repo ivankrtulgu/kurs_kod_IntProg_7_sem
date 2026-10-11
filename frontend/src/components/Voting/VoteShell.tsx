@@ -1,0 +1,207 @@
+/**
+ * §5.3 — живой маршрут `/lobbies/{id}/vote`: композиция двухфазного протокола.
+ *
+ * Здесь только состояние и переходы; какой экран показывать, решает `VoteStages`,
+ * а этап для индикатора — `resolveStage` (оба читают одни и те же признаки, так
+ * что индикатор и тело расходиться не могут).
+ *
+ *   этап 0 `peers`   все N слотов опубликовали открытый ключ (иначе соль
+ *                    шифрования не определена, и конверт, сделанный под
+ *                    неполный набор ключей, не расшифруется никогда);
+ *   этап 1 `phase1`  запечатывание: целые ранги → доли по слотам → ECDH+AES-GCM;
+ *   барьер           фаза 1 ушла, но `A_k` считать рано: состав слотов может ещё
+ *                    измениться, и тогда мой набор конвертов окажется бесполезен;
+ *   этап 2 `phase2`  инбокс расшифрован, сумма столбца опубликована.
+ *
+ * Исходная оценка не покидает браузер ни в каком виде: наружу уходят только
+ * шифротексты, а в фазе 2 — сумма столбца `A_k`, из которой оценку эксперта
+ * выделить нельзя.
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+
+import { ApiError, describeError } from '../../api/client';
+import { submitShares } from '../../api/voting';
+import { useElapsedSeconds } from '../../hooks/useElapsedSeconds';
+import { useEpochTrigger } from '../../hooks/useEpochTrigger';
+import { usePeers } from '../../hooks/usePeers';
+import { usePhaseTwo } from '../../hooks/usePhaseTwo';
+import { useWebSocket } from '../../hooks/useWebSocket';
+import { useAuthStore } from '../../store/auth';
+import { useExpertSession, type SealedVote } from '../../store/expertSession';
+import type { LobbyDetail, VoteDraft } from '../../types';
+import { phaseOneBody, resolveStage } from './phaseFlow';
+import { PhaseTrack } from './PhaseTrack';
+import { sealVote } from './sealVote';
+import { VoteHeader } from './VoteHeader';
+import { VoteStages } from './VoteStages';
+
+const EMPTY_DRAFT: VoteDraft = { values: [], complete: false };
+
+export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
+  const navigate = useNavigate();
+  const lobbyId = lobby.id;
+  const token = useAuthStore((state) => state.token);
+  const withTies = lobby.voting_type === 'ranking_with_ties';
+
+  const live = useWebSocket(lobbyId, token);
+  const peers = usePeers(lobbyId, true);
+  const sealed = useExpertSession((state) => state.sealed[lobbyId] ?? null);
+
+  const [draft, setDraft] = useState<VoteDraft>(EMPTY_DRAFT);
+  const [sealing, setSealing] = useState(false);
+  const [phaseOneError, setPhaseOneError] = useState<string | null>(null);
+  /** null, пока сервер не подтвердил приём фазы 1. */
+  const [uploadedAt, setUploadedAt] = useState<number | null>(null);
+  /** Строгая защита от двойного клика: состояние обновляется позже рендера. */
+  const sending = useRef(false);
+  /** Проверка «долетела ли фаза 1» выполняется один раз за монтирование. */
+  const probed = useRef(false);
+
+  // WS несёт только сигналы: `peers_updated` → перечитать справочник ключей,
+  // `shares_locked` → перестать ждать и читать инбокс.
+  useEpochTrigger(live.peersEpoch, peers.reload);
+
+  const phaseTwo = usePhaseTwo({
+    lobbyId,
+    sealed,
+    privateKey: peers.privateKey,
+    peers: peers.peers,
+    allPublicKeys: peers.allPublicKeys,
+    lockedByEvent: live.locked,
+  });
+  useEpochTrigger(live.lockedEpoch, phaseTwo.retry);
+
+  const elapsedSeconds = useElapsedSeconds(uploadedAt);
+
+  const submittedCount = live.submittedCount ?? lobby.submitted_count;
+  const required = live.required ?? lobby.experts_required;
+  const finished = phaseTwo.status === 'published' || phaseTwo.conflict;
+  // Барьер засчитан и по счётчикам, и по самой фазе 2: она переходит в `working`
+  // лишь после того, как инбокс ответил `locked`, поэтому при молчащем WS барьер
+  // всё равно будет замечен.
+  const barrier =
+    live.locked ||
+    phaseTwo.status === 'working' ||
+    finished ||
+    submittedCount >= lobby.experts_required;
+
+  const stage = resolveStage({
+    keysReady: peers.ready,
+    sealed: sealed !== null,
+    uploaded: uploadedAt !== null,
+    barrier,
+    finished,
+  });
+
+  const handleDraft = useCallback((next: VoteDraft) => setDraft(next), []);
+
+  /** null, если ключи ещё не собраны: шифровать пока нечем. */
+  async function sealNow(): Promise<SealedVote | null> {
+    const { mySlot, privateKey, peers: roster, allPublicKeys, ready } = peers;
+    if (!ready || mySlot === null || privateKey === null) return null;
+    const built = await sealVote({
+      draft,
+      withTies,
+      mySlot,
+      peers: roster,
+      allPublicKeys,
+      privateKey,
+    });
+    // Запоминаем **до** POST: сорванную отправку придётся повторить, а
+    // перезапечатывание дало бы другое разбиение секрета, и мой `A_k` сложился
+    // бы из долей разных разбиений.
+    useExpertSession.getState().rememberSealed(lobbyId, built.sealed);
+    return built.sealed;
+  }
+
+  async function submitPhaseOne(): Promise<void> {
+    if (sending.current) return;
+    sending.current = true;
+    setSealing(true);
+    setPhaseOneError(null);
+    try {
+      const remembered = useExpertSession.getState().peekSealed(lobbyId);
+      const sealedVote = remembered === undefined ? await sealNow() : remembered;
+      if (sealedVote === null) return;
+      await submitShares(lobbyId, phaseOneBody(sealedVote, withTies));
+      setUploadedAt(Date.now());
+    } catch (cause: unknown) {
+      // 409 — не поломка: сервер уже держит ровно эти конверты (сорванная
+      // отправка, возврат на страницу после ухода в лобби). Отправка идёт теми
+      // же байтами, поэтому набор на сервере от неё не меняется — фаза 1
+      // считается выполненной.
+      if (cause instanceof ApiError && cause.status === 409) {
+        setUploadedAt(Date.now());
+        return;
+      }
+      setPhaseOneError(describeError(cause));
+    } finally {
+      sending.current = false;
+      setSealing(false);
+    }
+  }
+
+  /**
+   * Возврат на страницу голосования после отправки фазы 1: запечатанный голос
+   * живёт в памяти вкладки, а факт приёма сервером — нет. Он и устанавливается
+   * одной идемпотентной отправкой тех же байтов: 200 значит «не долетело»,
+   * 409 — «уже принято». Без этой проверки показывать барьер было бы не на чем.
+   */
+  useEffect(() => {
+    if (sealed === null || uploadedAt !== null || probed.current) return;
+    probed.current = true;
+    void submitPhaseOne();
+    // `submitPhaseOne` пересоздаётся на каждом рендере, а запускать проверку
+    // нужно ровно один раз за монтирование — от этого и отсекает `probed`.
+  }, [sealed, uploadedAt]);
+
+  const forgetSlot = useCallback(() => {
+    useExpertSession.getState().forget(lobbyId);
+  }, [lobbyId]);
+
+  return (
+    <form className="stack reveal" onSubmit={(event) => event.preventDefault()} noValidate>
+      <VoteHeader lobby={lobby} />
+
+      <PhaseTrack stage={stage} />
+
+      <VoteStages
+        lobby={lobby}
+        peers={peers}
+        live={live}
+        phaseTwo={phaseTwo}
+        sealed={sealed}
+        draft={draft}
+        uploaded={uploadedAt !== null}
+        barrier={barrier}
+        submittedCount={submittedCount}
+        required={required}
+        elapsedSeconds={elapsedSeconds}
+        sealing={sealing}
+        phaseOneError={phaseOneError}
+        onDraft={handleDraft}
+        onSubmit={() => void submitPhaseOne()}
+        onRetryPhaseTwo={phaseTwo.retry}
+        onForget={forgetSlot}
+      />
+
+      <div className="row-between">
+        <span className="hint">
+          {sealed === null
+            ? 'Отправить можно один раз: конверт нельзя отозвать до конца сессии.'
+            : 'Оценка уже зашифрована и отправлена — вернуться к ней нельзя.'}
+        </span>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => navigate(`/lobbies/${lobby.id}`)}
+          disabled={sealing}
+        >
+          К лобби
+        </button>
+      </div>
+    </form>
+  );
+}

@@ -1,0 +1,13 @@
+# Runtime dependencies for the confidential expert-ranking backend.
+# Pinned. Runtime only -- no test/lint tooling here.
+asyncpg==0.31.0
+bcrypt==5.0.0
+# Not imported directly: pinned because python-jose[cryptography] pulls it in, and
+# the JWT signing key must stay on a known, security-audited version.
+cryptography==50.0.1
+fastapi==0.141.1
+pydantic==2.13.5
+pydantic-settings==2.15.0
+python-jose[cryptography]==3.5.0
+uvicorn[standard]==0.54.0
+websockets==17.1

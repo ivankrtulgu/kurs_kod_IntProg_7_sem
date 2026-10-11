@@ -1,0 +1,101 @@
+import { useEffect } from 'react';
+import { Link, Navigate, useParams } from 'react-router-dom';
+
+import { LobbyDetails } from '../components/Lobby/LobbyDetails';
+import { useWebSocket } from '../hooks/useWebSocket';
+import { useAuthStore } from '../store/auth';
+import { useLobbiesStore } from '../store/lobbies';
+import { pluralNamed } from '../utils/format';
+
+export function LobbyPage(): JSX.Element {
+  const params = useParams<{ id: string }>();
+  const token = useAuthStore((state) => state.token);
+  const lobby = useLobbiesStore((state) => state.current);
+  const loading = useLobbiesStore((state) => state.currentLoading);
+  const accessError = useLobbiesStore((state) => state.accessError);
+  const fetchLobby = useLobbiesStore((state) => state.fetchLobby);
+  const setCurrent = useLobbiesStore((state) => state.setCurrent);
+
+  const lobbyId = params.id === undefined ? Number.NaN : Number(params.id);
+  const valid = Number.isInteger(lobbyId) && lobbyId > 0;
+  const live = useWebSocket(valid ? lobbyId : null, token);
+
+  useEffect(() => {
+    if (token === null) return;
+    // Смена id в маршруте должна сбрасывать прежнее лобби, иначе мигнёт чужой заголовок.
+    if (lobby !== null && lobby.id !== lobbyId) setCurrent(null);
+    void fetchLobby(lobbyId);
+  }, [token, lobbyId, lobby, fetchLobby, setCurrent]);
+
+  // Сессия только что закрылась: обновляем детали, чтобы появились итоги.
+  useEffect(() => {
+    if (live.completed) void fetchLobby(lobbyId);
+  }, [live.completed, lobbyId, fetchLobby]);
+
+  if (token === null) return <Navigate to="/login" replace state={{ from: `/lobbies/${String(lobbyId)}` }} />;
+  if (!valid) return <Navigate to="/lobbies" replace />;
+
+  if (loading && lobby === null) {
+    return (
+      <div className="stack">
+        <div className="skeleton" style={{ height: '4rem' }} />
+        <div className="skeleton" style={{ height: '16rem' }} />
+      </div>
+    );
+  }
+
+  if (accessError !== null) {
+    return (
+      <div className="deny">
+        <div className="deny__mark" aria-hidden="true">
+          {accessError.status === 403 ? '403' : accessError.status === 404 ? '404' : '∅'}
+        </div>
+        <h2>Лобби недоступно</h2>
+        <p className="lede" style={{ margin: 'var(--s-3) auto 0' }}>
+          {accessError.message}
+        </p>
+        <p className="hint" style={{ marginTop: 'var(--s-4)' }}>
+          <Link to="/lobbies">К списку моих лобби</Link>
+        </p>
+      </div>
+    );
+  }
+
+  if (lobby === null) {
+    return (
+      <div className="deny">
+        <div className="deny__mark" aria-hidden="true">
+          ∅
+        </div>
+        <h2>Лобби не найдено</h2>
+        <p className="hint" style={{ marginTop: 'var(--s-4)' }}>
+          <Link to="/lobbies">К списку моих лобби</Link>
+        </p>
+      </div>
+    );
+  }
+
+  const done = live.submittedCount ?? lobby.submitted_count;
+  const required = live.required ?? lobby.experts_required;
+
+  return (
+    <div className="stack">
+      {!live.connected ? (
+        <p className="hint" role="status">
+          Канал обновлений не подключён
+          {live.attempts > 0 ? ` (попытка ${live.attempts})` : ''}. Счётчик может отставать.
+          {live.error !== null ? ` ${live.error}` : ''}
+        </p>
+      ) : null}
+
+      <LobbyDetails lobby={lobby} />
+
+      {lobby.status === 'active' ? (
+        <p className="hint" style={{ textAlign: 'center' }}>
+          Прогресс в реальном времени: {pluralNamed(done, 'доля')} из {required} ·{' '}
+          {pluralNamed(lobby.joined_count, 'эксперт')} подключилось
+        </p>
+      ) : null}
+    </div>
+  );
+}

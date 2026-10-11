@@ -1,0 +1,99 @@
+# Docker Compose — localhost-only demo stack (AGENTS.md §1.1 «Самодостаточность»).
+#
+#   docker compose up          → http://localhost  (frontend, single origin)
+#
+# Contract references (docs/architecture.md):
+#   §5   REST lives at the ROOT of the backend: POST /auth/login, GET /lobbies/1
+#        WS   lives at /ws/lobby/{id}?token=<JWT>
+#        → the frontend (nginx) is the only public entrypoint and re-publishes
+#          them as /api/*  and  /ws/*  (see frontend/nginx.conf).
+#   §8   db  = postgres:15-alpine + volume + pg_isready healthcheck
+#        backend = uvicorn app.main:app --host 0.0.0.0 --port 8000, healthcheck /health
+#        frontend = multi-stage node build → nginx:alpine, host port 80
+#
+# No `version:` key (obsolete since Compose Spec v2 / Docker Compose v2).
+# Only three services — no extras, no cloud deploy targets, no TLS.
+
+name: smpc-voting
+
+services:
+  db:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-smpc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smpc_local_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-smpc}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # Never published to the host: only the backend (same network) needs it.
+    # Debug with:  docker compose exec db psql -U smpc -d smpc
+    expose:
+      - "5432"
+    healthcheck:
+      # start_period covers first-boot initdb; retries keep it green during it.
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Host name inside the compose network is the service name `db`.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-smpc}:${POSTGRES_PASSWORD:-smpc_local_dev}@db:5432/${POSTGRES_DB:-smpc}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-jwt-secret-change-me}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_TTL_MINUTES: ${JWT_TTL_MINUTES:-720}
+      # In compose the browser only ever talks to nginx on the same origin,
+      # so localhost/127.0.0.1 are the only CORS origins that can matter.
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost,http://127.0.0.1}
+    # Published so you can `curl localhost:8000/health` and attach a debugger /
+    # pytest against the container. Remove the mapping for a locked-down run —
+    # the frontend reaches the API through nginx, so it is not required.
+    ports:
+      - "8000:8000"
+    # Migrations from backend/migrations/*.sql are applied by the app itself
+    # in the FastAPI lifespan hook (app/main.py). No separate migration runner.
+    command:
+      - uvicorn
+      - app.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - "*"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"]
+      interval: 5s
+      timeout: 5s
+      # Generous: the first start waits for db + runs migrations before listening.
+      retries: 12
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      # The single public entrypoint. http://localhost → React SPA,
+      # http://localhost/api/* and http://localhost/ws/* → backend.
+      - "80:80"
+
+volumes:
+  pgdata:

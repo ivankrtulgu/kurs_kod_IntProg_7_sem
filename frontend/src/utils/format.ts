@@ -1,0 +1,149 @@
+import type { Direction, LobbyStatus, VotingType } from '../types';
+
+const RU_DATE = new Intl.DateTimeFormat('ru-RU', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
+const RU_DATE_LONG = new Intl.DateTimeFormat('ru-RU', {
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
+const RU_NUMBER = new Intl.NumberFormat('ru-RU');
+
+/** Дата-время из ISO-строки; при мусоре на входе — тире, а не «Invalid Date». */
+export function formatDateTime(iso: string | null | undefined, long = false): string {
+  if (iso === null || iso === undefined || iso === '') return '—';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '—';
+  return long ? RU_DATE_LONG.format(parsed) : RU_DATE.format(parsed);
+}
+
+export function formatNumber(value: number): string {
+  return RU_NUMBER.format(value);
+}
+
+/** Символ отсутствующего значения (borda_scores/concordance_w = null). */
+export const EM_DASH = '—';
+
+export function formatNullable(value: number | null | undefined, digits = 3): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return EM_DASH;
+  if (Number.isInteger(value)) return RU_NUMBER.format(value);
+  return value.toFixed(digits).replace(/\.?0+$/, '');
+}
+
+const VOTING_TYPE_LABELS: Record<VotingType, string> = {
+  ranking: 'Строгое ранжирование',
+  ranking_with_ties: 'Ранжирование с ничьями',
+  scores: 'Балльные оценки',
+  single_choice: 'Единственный выбор',
+};
+
+const VOTING_TYPE_HINTS: Record<VotingType, string> = {
+  ranking: 'Каждая альтернатива получает свой ранг 1…n. Применяются сумма, Борда и W.',
+  ranking_with_ties: 'Разрешено считать альтернативы неразличимыми. Дополнительно передаётся поправка T_k для формулы W.',
+  scores: 'Целая оценка в диапазоне заданной шкалы. Больше — лучше.',
+  single_choice: 'Один голос на эксперта. Итог — число голосов за альтернативу.',
+};
+
+export function votingTypeLabel(type: VotingType): string {
+  return VOTING_TYPE_LABELS[type];
+}
+
+export function votingTypeHint(type: VotingType): string {
+  return VOTING_TYPE_HINTS[type];
+}
+
+const DIRECTION_LABELS: Record<Direction, string> = {
+  lower_better: 'Меньше — лучше',
+  higher_better: 'Больше — лучше',
+};
+
+const DIRECTION_METRICS: Record<Direction, string> = {
+  lower_better: 'сумма рангов',
+  higher_better: 'сумма оценок',
+};
+
+export function directionLabel(direction: Direction): string {
+  return DIRECTION_LABELS[direction];
+}
+
+export function directionMetric(direction: Direction): string {
+  return DIRECTION_METRICS[direction];
+}
+
+const STATUS_LABELS: Record<LobbyStatus, string> = {
+  active: 'Идёт сбор',
+  completed: 'Завершено',
+};
+
+export function statusLabel(status: LobbyStatus): string {
+  return STATUS_LABELS[status];
+}
+
+const METHOD_LABELS: Record<string, string> = {
+  sum: 'Универсальная сумма',
+  borda: 'Принцип Борда',
+  kendall_w: 'Коэффициент конкордации Кендалла W',
+};
+
+export function methodLabel(method: string): string {
+  return METHOD_LABELS[method] ?? method;
+}
+
+const AUDIT_LABELS: Record<string, string> = {
+  register: 'Регистрация',
+  login: 'Вход',
+  create_lobby: 'Создание лобби',
+  invite: 'Приглашение эксперта',
+  join: 'Вход в лобби по токену',
+  submit_shares: 'Отправка долей',
+};
+
+export function auditActionLabel(action: string): string {
+  return AUDIT_LABELS[action] ?? action;
+}
+
+const PLURALS: ReadonlyArray<readonly [string, string, string]> = [
+  ['альтернатива', 'альтернативы', 'альтернатив'],
+  ['эксперт', 'эксперта', 'экспертов'],
+  ['доля', 'доли', 'долей'],
+  ['запись', 'записи', 'записей'],
+];
+
+export function plural(count: number, forms: readonly [string, string, string]): string {
+  const abs = Math.abs(count) % 100;
+  const tail = abs % 10;
+  if (abs > 10 && abs < 20) return forms[2];
+  if (tail > 1 && tail < 5) return forms[1];
+  if (tail === 1) return forms[0];
+  return forms[2];
+}
+
+export function pluralNamed(count: number, noun: 'альтернатива' | 'эксперт' | 'доля' | 'запись'): string {
+  const forms = PLURALS.find((entry) => entry[0] === noun);
+  return forms === undefined ? '' : `${count} ${plural(count, forms)}`;
+}
+
+export function truncate(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, Math.max(0, max - 1))}…`;
+}
+
+/** 0…1 → процент для шкалы под печатью. */
+export function asPercent(value: number, digits = 0): string {
+  const clamped = Math.min(1, Math.max(0, value));
+  return `${(clamped * 100).toFixed(digits)}%`;
+}
+
+/** Доля прогресса, безопасная при required = 0. */
+export function progressRatio(done: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.min(1, Math.max(0, done / total));
+}

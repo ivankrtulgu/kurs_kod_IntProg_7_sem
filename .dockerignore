@@ -1,0 +1,54 @@
+# Root build context ignore.
+#
+# NOTE: with the compose file in docker-compose.yml both services use their own
+# sub-directory as the build context (`context: ./backend` / `context: ./frontend`),
+# so this file is mostly a safety net: it keeps a stray `docker build .` at the
+# repo root from shipping the whole tree (including .git and any local secrets)
+# into an image. The per-service files in backend/.dockerignore and
+# frontend/.dockerignore are what actually apply to the compose builds.
+
+# ─── VCS / tooling / editor ───────────────────────────────────────────────────
+.git
+.gitignore
+.github
+.gitattributes
+.codegraph
+.omo
+.idea
+.vscode
+*.swp
+*~
+
+# ─── Secrets and local config ────────────────────────────────────────────────
+# .env is a *local* override. It is never needed to build the images: every
+# value it can hold already has a default in docker-compose.yml / .env.example.
+.env
+.env.*
+!.env.example
+
+# ─── Docs and images not needed at build time ─────────────────────────────────
+README.md
+docs/
+*.md
+!README.md
+
+# ─── Local run artefacts ─────────────────────────────────────────────────────
+**/node_modules
+**/dist
+**/build
+**/.venv
+**/venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/*.egg-info
+**/htmlcov
+**/.coverage
+
+# ─── Test / e2e output ───────────────────────────────────────────────────────
+e2e/
+test-results/
+playwright-report/
+playwright/.cache/

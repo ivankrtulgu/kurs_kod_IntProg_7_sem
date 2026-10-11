@@ -1,0 +1,66 @@
+# Test harness. NOT part of the demo entrypoint.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml run --rm backend
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml run --rm backend \
+#       python -m pytest -q tests/test_smpc.py
+#
+# Why a separate file: AGENTS.md §1.1 requires `docker compose up` to stay a
+# single clean demo command, so test-only mounts and the dev dependency install
+# must not leak into docker-compose.yml.
+#
+# Why tests run INSIDE the network rather than on the host: the `db` service
+# deliberately uses `expose: 5432` and not `ports:`, so nothing is published to
+# the host. Inside, `db:5432` resolves; from the host it does not. Running pytest
+# on the host would also test a different dependency set than the one that ships.
+#
+# `user: root` overrides the image's non-root appuser (uid 10001) purely so pip
+# can write site-packages. This is a throwaway container, not a deployed one.
+services:
+  backend:
+    user: root
+    # Устанавливаем dev-зависимости ПЕРЕД запуском переданной команды, а не в
+    # `command:`. Раньше установка жила в `command:`, и любая явная команда
+    # (`run --rm backend python -m pytest -q tests/test_smpc.py`) полностью
+    # ЗАМЕЩАЛА `command:` — то есть pip не запускался, pytest отсутствовал в
+    # образе, и тест падал с "No module named pytest". Теперь entrypoint всегда
+    # ставит зависимости, а `command` (и любые аргументы после него) попадают
+    # в "$@" и выполняются как есть.
+    #
+    # Форма `sh -c SCRIPT -- ARGS...`: для `sh -c` первый аргумент после скрипта
+    # становится $0, поэтому `--` кладёт разделитель в $0, а реальные аргументы
+    # корректно приземляются в "$@" и в `exec "$@"`.
+    entrypoint:
+      - sh
+      - -c
+      - pip install --quiet -r requirements-dev.txt && exec "$@"
+      - --
+    volumes:
+      - ./backend/tests:/app/tests
+      # app/ и migrations/ монтируются ЖИВЫМИ, и это не удобство, а условие
+      # корректности харнесса. Dockerfile делает `COPY app/ ./app/`, поэтому
+      # образ содержит СНИМОК исходников на момент сборки. Если смонтировать
+      # только tests/, то набор честно прогоняет свежие тесты против протухшего
+      # продакшн-кода: любая правка app/ на хосте молча невидима для pytest, и
+      # зелёный результат приписывается коду, который никто не тестировал.
+      # Именно так выглядел провал, который чуть не уехал в демо: правка
+      # app/services/phase1.py дала 15 тех же падений, потому что тестировался
+      # старый файл из образа.
+      - ./backend/app:/app/app
+      - ./backend/migrations:/app/migrations
+      # pytest.ini монтируется явно: образ собирается из backend/ и содержит
+      # только app/ и migrations/, поэтому без этого монтирования pytest не
+      # находил конфиг, rootdir определялся неверно, а `asyncio_mode = auto` НЕ
+      # применялся — и все async-тесты без маркера молча падали/пропускались.
+      - ./backend/pytest.ini:/app/pytest.ini:ro
+      - ./backend/requirements-dev.txt:/app/requirements-dev.txt
+    environment:
+      # conftest.py derives the throwaway per-run database name from this DSN and
+      # creates it via CREATE DATABASE, so it needs privileges on `smpc`.
+      DATABASE_URL: postgresql://smpc:smpc_local_dev@db:5432/smpc
+    # ШАГ 2, а не ШАГ 1: этот список попадает в "$@" из entrypoint, то есть
+    # сначала выполняется pip install, затем именно эта команда.
+    command:
+      - python
+      - -m
+      - pytest
+      - -q

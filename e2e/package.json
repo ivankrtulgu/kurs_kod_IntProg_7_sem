@@ -1,0 +1,22 @@
+{
+  "name": "smpc-ranking-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Playwright end-to-end suite for the confidential expert ranking platform (SMPC). Runs against the docker-compose stack and is fully self-contained: no dependency on frontend/package.json.",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:report": "playwright show-report",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "install:browsers": "playwright install chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.10.2",
+    "typescript": "5.7.2"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}

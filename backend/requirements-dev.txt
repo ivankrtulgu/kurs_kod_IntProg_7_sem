@@ -1,0 +1,11 @@
+# Test-only dependencies, deliberately NOT in requirements.txt so the runtime
+# image carries no test tooling (backend/Dockerfile installs only
+# requirements.txt). Installed on demand by docker-compose.test.yml.
+#
+# The runtime pins (asyncpg, fastapi, pydantic, ...) are already present in the
+# image; these are only what pytest itself needs on top.
+pytest==8.3.4
+pytest-asyncio==0.25.3
+# conftest.py drives the app through httpx.ASGITransport rather than
+# fastapi.testclient, so this is a direct dependency, not a transitive one.
+httpx==0.28.1

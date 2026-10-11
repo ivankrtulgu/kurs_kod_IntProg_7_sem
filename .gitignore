@@ -1,0 +1,4 @@
+node_modules
+.omo
+.venv
+__pycache__
