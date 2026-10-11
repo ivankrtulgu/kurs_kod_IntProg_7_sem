@@ -71,7 +71,7 @@ class SubmitSharesRequest(BaseModel):
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    shares: list[ShareBlob] = Field(min_length=0, max_length=380)
+    shares: list[ShareBlob] = Field(min_length=0, max_length=9900)
     t_shares: list[TieShareBlob] | None = None
 
 
@@ -161,7 +161,7 @@ class PublishAggregateRequest(BaseModel):
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    alt_aggregates: list[StrictInt] = Field(min_length=0, max_length=20)
+    alt_aggregates: list[StrictInt] = Field(min_length=0, max_length=100)
     t_aggregate: StrictInt | None = None
 
 

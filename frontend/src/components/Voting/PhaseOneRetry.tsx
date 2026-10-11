@@ -25,16 +25,15 @@ export function PhaseOneRetry({
   return (
     <section className="card stack" aria-labelledby="phase-one-retry-title">
       <div className="card__head stack stack--tight">
-        <span className="caps">этап 1 · отправка</span>
+        <span className="caps">шаг 2 · отправлено</span>
         <h2 id="phase-one-retry-title" style={{ fontSize: 'var(--t-lg)' }}>
-          Голос запечатан, но не отправлен
+          Не получилось отправить
         </h2>
       </div>
 
       <p className="hint">
-        Оценка уже разбита на доли и зашифрована под ключи остальных участников.
-        Изменить её теперь нельзя, но отправку можно повторить — уйдут те же
-        конверты, что и в первый раз, поэтому чужие расшифруют именно их.
+        Оценка уже подготовлена, изменить её нельзя. Попробуйте отправить ещё раз —
+        уйдёт ровно то же самое, поэтому двойного голосования не получится.
       </p>
 
       {error !== null ? (

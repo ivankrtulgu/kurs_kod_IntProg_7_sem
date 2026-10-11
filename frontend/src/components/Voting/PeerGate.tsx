@@ -34,15 +34,13 @@ export function PeerGate({
       <div className="card__head stack stack--tight">
         <span className="caps">этап 0 · ключи</span>
         <h2 id="peer-gate-title" style={{ fontSize: 'var(--t-lg)' }}>
-          Ждём публичные ключи остальных
+          Ещё не все начали
         </h2>
       </div>
 
       <p className="hint">
-        Каждый эксперт один раз генерирует пару ключей у себя в браузере и публикует
-        только открытый ключ. Пока собраны не все, оценку отправить нельзя: соль
-        шифрования считается по набору ключей всей сессии, и конверт, сделанный под
-        неполный набор, не расшифруется уже никогда.
+        Оценки можно оценивать только когда зашли все участники — так оценки
+        защищены от постороннего вмешательства. Пока список неполон, подождите.
       </p>
 
       <div className="stack stack--tight">
@@ -56,7 +54,7 @@ export function PeerGate({
         </div>
 
         {missing.length === 0 ? (
-          <p className="hint">Все ключи собраны.</p>
+          <p className="hint">Все на месте.</p>
         ) : (
           <ul
             className="stack stack--tight"
@@ -65,11 +63,11 @@ export function PeerGate({
           >
             {missing.map((peer) => (
               <li key={peer.slotIndex} className="edit-row" style={{ padding: 'var(--s-2) var(--s-3)' }}>
-                <span className="badge badge--warn">слот {peer.slotIndex}</span>
+                <span className="badge badge--warn">участник</span>
                 <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word' }}>
                   {peer.username}
                 </span>
-                <span className="hint">не опубликовал ключ</span>
+                <span className="hint">ещё не зашёл</span>
               </li>
             ))}
           </ul>

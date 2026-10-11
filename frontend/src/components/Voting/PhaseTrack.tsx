@@ -17,9 +17,9 @@ interface Step {
 }
 
 const STEPS: readonly Step[] = [
-  { stage: 'peers', mark: '0', title: 'Ключи', note: 'ждём публичные ключи всех слотов' },
-  { stage: 'phase1', mark: '1', title: 'Оценка', note: 'шифруем и отправляем доли' },
-  { stage: 'phase2', mark: '2', title: 'Сумма', note: 'расшифровываем и складываем столбец' },
+  { stage: 'peers', mark: '1', title: 'Начало', note: 'ждём, пока за все участники' },
+  { stage: 'phase1', mark: '2', title: 'Оценка', note: 'вы выбираете и отправляете' },
+  { stage: 'phase2', mark: '3', title: 'Завершение', note: 'ждём остальных ответов' },
 ];
 
 /** Порядковый номер этапа для сравнения «позади / здесь / впереди». */
@@ -32,7 +32,7 @@ export function PhaseTrack({ stage }: { stage: Stage }): JSX.Element {
     <ol
       className="stack stack--tight"
       style={{ listStyle: 'none', margin: 0, padding: 0 }}
-      aria-label="Этапы конфиденциального голосования"
+      aria-label="Шаги голосования"
     >
       {STEPS.map((step) => {
         const position = POSITION[step.stage];

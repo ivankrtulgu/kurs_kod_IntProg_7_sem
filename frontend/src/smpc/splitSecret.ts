@@ -34,7 +34,7 @@ export const MAX_SHARE_ABS = 2_147_483_647;
  * остальных — при K = 2 это в точности весь вектор второго эксперта.
  */
 export const MIN_SHARES = 3;
-export const MAX_SHARES = 20;
+export const MAX_SHARES = 100;
 
 export class SmpcError extends Error {
   constructor(message: string) {

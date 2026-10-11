@@ -1,14 +1,21 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
+import { listContacts } from '../../api/contacts';
 import { createLobby } from '../../api/lobbies';
 import { useMutation } from '../../hooks/useApi';
-import { useAuthStore } from '../../store/auth';
-import { VOTING_TYPES, type CreateLobbyRequest, type VotingType } from '../../types';
+import {
+  VOTING_TYPES,
+  type Contact,
+  type CreateLobbyRequest,
+  type VotingType,
+} from '../../types';
 import { pluralNamed, votingTypeHint, votingTypeLabel } from '../../utils/format';
+import { parseInviteeInput, validateInviteeInput } from '../../utils/invites';
+import { ContactsPanel } from '../Contacts/ContactsPanel';
 
 const ALTERNATIVES_MIN = 2;
-const ALTERNATIVES_MAX = 20;
+const ALTERNATIVES_MAX = 100;
 const ALTERNATIVE_MAX_LENGTH = 200;
 /**
  * Нижняя граница N = K, зеркалит `MIN_EXPERTS` в `backend/app/models/lobbies.py`.
@@ -23,13 +30,11 @@ const ALTERNATIVE_MAX_LENGTH = 200;
  * его нельзя.
  */
 const EXPERTS_MIN = 3;
-const EXPERTS_MAX = 20;
+const EXPERTS_MAX = 100;
 const EXPERTS_MIN_REASON =
-  `минимум ${EXPERTS_MIN} эксперта: итоговые суммы публикуются открытым текстом, ` +
-  'а свои оценки каждый эксперт знает сам, поэтому при двух экспертах любой из них ' +
-  'вычёл бы из итога свои значения и получил оценки второго точно';
-const INVITED_MIN = 1;
-const INVITED_MAX = 20;
+  `минимум ${EXPERTS_MIN} эксперта — иначе при двух участниках можно было бы вычислить ` +
+  'оценку другого';
+const INVITES_MAX = 100;
 const TITLE_MAX = 200;
 
 interface Errors {
@@ -45,14 +50,17 @@ const TYPE_ORDER: readonly VotingType[] = VOTING_TYPES;
 
 export function CreateLobbyForm(): JSX.Element {
   const navigate = useNavigate();
-  const currentUser = useAuthStore((state) => state.user);
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [votingType, setVotingType] = useState<VotingType>('ranking');
   const [alternatives, setAlternatives] = useState<string[]>(['', '']);
   const [expertsRequired, setExpertsRequired] = useState(3);
-  const [invited, setInvited] = useState<string[]>(['']);
+  // Одно поле вместо списка: в строке смешиваются ID и ники («12 alice»),
+  // а разбираются они по тому, цифра это или нет. Так владелец не обязан знать,
+  // в каком именно поле что писать, и не делает два списка ради одного приглашения.
+  const [who, setWho] = useState('');
+  const [openLinks, setOpenLinks] = useState(0);
   const [scoreMin, setScoreMin] = useState(1);
   const [scoreMax, setScoreMax] = useState(5);
   const [errors, setErrors] = useState<Errors>({});
@@ -60,6 +68,29 @@ export function CreateLobbyForm(): JSX.Element {
   const { run, pending, error: submitError } = useMutation(createLobby);
 
   const isScores = votingType === 'scores';
+
+  // Книга подгружается здесь, чтобы её можно было наполнить прямо в этой форме и
+  // сразу выбрать нужных людей. Ошибку загрузки молча переживаем: приглашение по ID
+  // работает и без книги, книга только ускоряет выбор.
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const reloadContacts = useCallback(async () => {
+    try {
+      setContacts(await listContacts());
+    } catch {
+      setContacts([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reloadContacts();
+  }, [reloadContacts]);
+
+  /** Чип подставляет ID в поле приглашения, но не отправляет его сам. */
+  function pickContact(contact: Contact): void {
+    setWho((previous) =>
+      previous.trim() === '' ? String(contact.id) : `${previous.trim()} ${contact.id}`,
+    );
+  }
 
   /** Валидация ровно по правилам §5.2. */
   function validate(): Errors {
@@ -90,19 +121,8 @@ export function CreateLobbyForm(): JSX.Element {
       next.experts = `Не больше ${EXPERTS_MAX} экспертов`;
     }
 
-    const usernames = invited.map((item) => item.trim()).filter((item) => item !== '');
-    if (usernames.length < INVITED_MIN) {
-      next.invited = 'Пригласите хотя бы одного эксперта по его имени пользователя';
-    } else if (usernames.length > INVITED_MAX) {
-      next.invited = `Не больше ${INVITED_MAX} приглашений`;
-    } else {
-      const unique = new Set(usernames);
-      if (unique.size !== usernames.length) {
-        next.invited = 'Имена в приглашении не должны повторяться';
-      } else if (currentUser !== null && unique.has(currentUser.username)) {
-        next.invited = 'Нельзя пригласить самого себя в собственное лобби';
-      }
-    }
+    const inviteError = validateInviteeInput(who, openLinks, INVITES_MAX);
+    if (inviteError !== null) next.invited = inviteError;
 
     if (isScores) {
       if (!Number.isInteger(scoreMin) || !Number.isInteger(scoreMax)) {
@@ -119,11 +139,11 @@ export function CreateLobbyForm(): JSX.Element {
     title,
     alternatives,
     expertsRequired,
-    invited,
+    who,
+    openLinks,
     scoreMin,
     scoreMax,
     isScores,
-    currentUser,
   ]);
   const isValid = Object.keys(validation).length === 0;
 
@@ -133,13 +153,21 @@ export function CreateLobbyForm(): JSX.Element {
     setErrors(found);
     if (Object.keys(found).length > 0) return;
 
+    // `POST /lobbies` принимает `invited_user_ids` / `invited_usernames`, тогда как
+    // `POST /lobbies/{id}/invite` — `user_ids` / `usernames`. Имена полей расходятся,
+    // поэтому спред результата `parseInviteeInput` здесь недопустим: лишний ключ
+    // Pydantic молча отбросил бы, приглашение вышло бы пустым, и клиент получал
+    // `invalid request payload` вместо лобби. Переименовываем явно.
+    const { user_ids, usernames } = parseInviteeInput(who);
     const request: CreateLobbyRequest = {
       title: title.trim(),
       description: description.trim() === '' ? null : description.trim(),
       voting_type: votingType,
       alternatives: alternatives.map((item) => item.trim()).filter((item) => item !== ''),
       experts_required: expertsRequired,
-      invited_usernames: invited.map((item) => item.trim()).filter((item) => item !== ''),
+      invited_user_ids: user_ids,
+      invited_usernames: usernames,
+      open_links: openLinks,
       score_min: isScores ? scoreMin : null,
       score_max: isScores ? scoreMax : null,
     };
@@ -150,10 +178,6 @@ export function CreateLobbyForm(): JSX.Element {
 
   function patchAlternative(index: number, value: string): void {
     setAlternatives((previous) => previous.map((item, i) => (i === index ? value : item)));
-  }
-
-  function patchInvited(index: number, value: string): void {
-    setInvited((previous) => previous.map((item, i) => (i === index ? value : item)));
   }
 
   return (
@@ -297,7 +321,9 @@ export function CreateLobbyForm(): JSX.Element {
           >
             + Добавить альтернативу
           </button>
-          <span className="hint">От 2 до 20, имена должны быть уникальны</span>
+          <span className="hint">
+            От {ALTERNATIVES_MIN} до {ALTERNATIVES_MAX}, имена должны быть уникальны
+          </span>
         </div>
 
         {errors.alternatives !== undefined ? (
@@ -337,49 +363,60 @@ export function CreateLobbyForm(): JSX.Element {
 
         <div className="hairline" />
 
-        <div className="edit-list">
-          {invited.map((value, index) => (
-            <div className="edit-row" key={index}>
-              <span className="edit-row__index">{index + 1}</span>
-              <input
-                className="input"
-                value={value}
-                placeholder="username эксперта"
-                aria-label={`Имя эксперта ${index + 1}`}
-                autoComplete="off"
-                onChange={(event) => patchInvited(index, event.target.value)}
-              />
-              <button
-                type="button"
-                className="btn btn--icon"
-                title="Убрать приглашение"
-                aria-label={`Убрать приглашение ${index + 1}`}
-                disabled={invited.length <= INVITED_MIN}
-                onClick={() => setInvited((previous) => previous.filter((_, i) => i !== index))}
-              >
-                ×
-              </button>
-            </div>
-          ))}
+        <div className="field">
+          <label htmlFor="lobby-invite">Кого пригласить</label>
+          <input
+            id="lobby-invite"
+            className="input"
+            value={who}
+            autoComplete="off"
+            placeholder="12 alice 13"
+            onChange={(event) => setWho(event.target.value)}
+          />
+          <span className="hint">
+            Напишите <strong>ID</strong> (его видно в шапке справа от ника) или имя
+            пользователя. Можно оба сразу через пробел. Каждому приглашённому
+            выдаётся одноразовая ссылка для входа.
+          </span>
+          {validation.invited !== undefined ? (
+            <span className="hint hint--error">{validation.invited}</span>
+          ) : null}
         </div>
 
-        <div className="btn-row">
-          <button
-            type="button"
-            className="btn"
-            disabled={invited.length >= INVITED_MAX}
-            onClick={() => setInvited((previous) => [...previous, ''])}
-          >
-            + Пригласить эксперта
-          </button>
+        <div className="field" style={{ maxWidth: '20rem' }}>
+          <label htmlFor="lobby-open-links">Ссылок без адресата</label>
+          <input
+            id="lobby-open-links"
+            className="input input--num"
+            type="number"
+            min={0}
+            max={INVITES_MAX}
+            step={1}
+            value={openLinks}
+            onChange={(event) => setOpenLinks(Number(event.target.value))}
+          />
           <span className="hint">
-            Каждому имени автоматически выдаётся одноразовый токен-ссылка
+            Если не знаете, кто именно придёт: такую ссылку откроет любой
+            зарегистрированный и станет участником.
           </span>
         </div>
+      </section>
 
-        {errors.invited !== undefined ? (
-          <p className="hint hint--error">{errors.invited}</p>
-        ) : null}
+      {/* Книга подключена здесь по той же причине, что и на странице лобби: наполнить
+          её надо заранее, а выбирать из неё удобнее в момент, когда видно поле
+          приглашения. Чип подставляет ID — отправку по-прежнему жмёт владелец. */}
+      <section className="card stack">
+        <div className="card__head">
+          <h3>Контакты</h3>
+          <span className="caps">нажмите, чтобы добавить в приглашение</span>
+        </div>
+        <ContactsPanel
+          contacts={contacts}
+          onChanged={reloadContacts}
+          onPick={pickContact}
+          pickedIds={parseInviteeInput(who).user_ids}
+          pickLabel="Пригласить"
+        />
       </section>
 
       {submitError !== null ? (

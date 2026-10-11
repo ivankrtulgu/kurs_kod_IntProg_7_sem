@@ -42,17 +42,15 @@ export function BarrierWait({
   return (
     <section className="card stack" aria-labelledby="barrier-title">
       <div className="card__head stack stack--tight">
-        <span className="caps">барьер</span>
+        <span className="caps">ждём остальных</span>
         <h2 id="barrier-title" style={{ fontSize: 'var(--t-lg)' }}>
-          Ждём остальных экспертов
+          Ваша оценка принята
         </h2>
       </div>
 
       <p className="hint">
-        Ваши доли отправлены и зашифрованы. Вторая фаза начнётся автоматически, как
-        только все {required} отправят свои: тогда доли замораживаются, и каждый
-        эксперт сможет расшифровать свою колонку. Своё закрытое значение вы сейчас
-        не увидите — увидят его только другие, и то в виде суммы.
+        Голосование начнётся, как только ответят все {required} экспертов. Пока
+        никто не видит вашу оценку и не увидит её.
       </p>
 
       <div className="stack stack--tight">
@@ -73,7 +71,7 @@ export function BarrierWait({
       {stalled ? (
         <p className="hint" role="status" style={{ color: 'var(--warn)' }}>
           Ждём уже больше {STALL_AFTER_SECONDS} секунд. Если кто-то из экспертов не
-          вернулся, сессия не завершится: недостающие доли никто не сможет зашифровать.
+          ответил, голосование не завершится — попросите их открыть присланную ссылку.
         </p>
       ) : null}
 

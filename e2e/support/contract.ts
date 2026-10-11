@@ -23,10 +23,12 @@ export interface TokenResponseView {
 }
 
 export interface InvitationView {
-  readonly username: string;
+  /** `null` у ссылки без адресата: слот выдан без адресата, `user_id IS NULL`. */
+  readonly username: string | null;
   readonly invite_token: string;
   readonly token_used: boolean;
   readonly joined_at: string | null;
+  readonly open_slot: boolean;
 }
 
 export interface JoinResultView {
@@ -48,6 +50,8 @@ export interface LobbySummaryView {
   readonly completed_at: string | null;
   readonly is_owner: boolean;
   readonly has_voted: boolean;
+  /** Слот вызывающего в этом лобби; `null`, если его нет среди приглашённых. */
+  readonly my_slot: number | null;
 }
 
 export interface LobbyDetailView extends LobbySummaryView {
@@ -114,7 +118,13 @@ export const AUTH_USER_KEYS = ['id', 'username', 'role'] as const;
 
 export const TOKEN_RESPONSE_KEYS = ['access_token', 'token_type', 'user'] as const;
 
-export const INVITATION_KEYS = ['username', 'invite_token', 'token_used', 'joined_at'] as const;
+export const INVITATION_KEYS = [
+  'username',
+  'invite_token',
+  'token_used',
+  'joined_at',
+  'open_slot',
+] as const;
 
 export const JOIN_RESULT_KEYS = ['lobby_id', 'user_id'] as const;
 
@@ -132,6 +142,7 @@ export const LOBBY_SUMMARY_KEYS = [
   'completed_at',
   'is_owner',
   'has_voted',
+  'my_slot',
 ] as const;
 
 export const LOBBY_DETAIL_KEYS = [

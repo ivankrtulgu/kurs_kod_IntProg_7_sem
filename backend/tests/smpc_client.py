@@ -131,6 +131,31 @@ def assert_split(value: int, k: int, shares: list[int]) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def _b64_bytes(text: str) -> bytes:
+    """Decode wire base64 leniently: either alphabet, padding optional.
+
+    The browser strips ``=`` and speaks base64url, so a decoder that insists on
+    standard alphabet *with* padding rejects values the real client produces. Kept in
+    one place so no test can quietly assume a stricter format than production.
+    """
+    standard = text.replace("-", "+").replace("_", "/")
+    return base64.b64decode(standard + "=" * (-len(standard) % 4), validate=True)
+
+
+def _point_of(wire_key: str) -> bytes:
+    """SEC1 point of a wire key, whatever base64 spelling it arrived in.
+
+    The wire carries SPKI DER; ``ec`` arithmetic needs the bare point. Funnelling both
+    through here is what keeps the two representations from being confused again -- the
+    confusion previously cost a full round of failing tests and was invisible to the
+    suite until the real browser format was adopted.
+    """
+    loaded = serialization.load_der_public_key(_b64_bytes(wire_key))
+    return loaded.public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+    )
+
+
 def _private_scalar(seed: str) -> int:
     """Приватный скаляр из хэша строки — детерминированные ключи для тестов."""
     order = int(ec.SECP256R1().group_order)
@@ -149,20 +174,42 @@ class Expert:
 
     @property
     def public_bytes(self) -> bytes:
-        return base64.b64decode(self.public_key, validate=True)
+        return _b64_bytes(self.public_key)
+
+    @property
+    def point_bytes(self) -> bytes:
+        """The bare SEC1 point (0x04 …, 65 bytes) — what ``ec`` maths consumes.
+
+        Deliberately separate from :attr:`public_bytes`, which is the SPKI DER blob on
+        the wire. Conflating the two is what let the wire format drift unnoticed: the
+        maths was happy with a point while the server expected a blob.
+        """
+        loaded = serialization.load_der_public_key(self.public_bytes)
+        return loaded.public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+        )
 
 
 def make_expert(slot: int, username: str, seed: str) -> Expert:
     """Эксперт с детерминированной парой ключей. Публичная точка — 65 байт."""
     private = ec.derive_private_key(_private_scalar(f"{seed}/{username}"), ec.SECP256R1())
-    raw = private.public_key().public_bytes(
-        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+    # SPKI DER, base64url, no padding — byte-for-byte what the browser sends.
+    #
+    # The test client used to mint a bare SEC1 point in standard base64, which is a
+    # DIFFERENT wire format from the one `frontend/src/smpc/crypto.ts` emits. Because
+    # both sides agreed with themselves, every backend test passed while the real
+    # client was refused at key-publish time with "public_key is not valid base64".
+    # The mismatch was only ever observable through a browser. So the client now
+    # produces the real format, and the ECDH maths below still works because it
+    # decodes `public_bytes` the same way.
+    spki = private.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
     )
     return Expert(
         slot=slot,
         username=username,
         private_key=private,
-        public_key=base64.b64encode(raw).decode("ascii"),
+        public_key=base64.urlsafe_b64encode(spki).decode("ascii").rstrip("="),
     )
 
 
@@ -243,7 +290,7 @@ def seal_share(
     info = share_info(recipient.slot, alt_index, kind)
     key = _derive_key(
         own_private=sender.private_key,
-        peer_public=recipient.public_bytes,
+        peer_public=recipient.point_bytes,
         all_public_keys=all_public_keys,
         info=info,
     )
@@ -270,12 +317,12 @@ def open_share(
     ошибка сама становится оракулом для перебора конвертов.
     """
     info = share_info(recipient.slot, alt_index, kind)
-    wire = base64.b64decode(ciphertext, validate=True)
+    wire = _b64_bytes(ciphertext)
     if len(wire) < IV_BYTES + 16:
         raise SmpcError(f"шифротекст слишком короткий: {len(wire)} байт")
     key = _derive_key(
         own_private=recipient.private_key,
-        peer_public=base64.b64decode(sender_public_key, validate=True),
+        peer_public=_point_of(sender_public_key),
         all_public_keys=all_public_keys,
         info=info,
     )

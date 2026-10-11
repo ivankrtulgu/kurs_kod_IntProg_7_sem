@@ -49,24 +49,22 @@ function PublishedCard({
   return (
     <section className="card stack" aria-labelledby="phase-two-done-title">
       <div className="card__head stack stack--tight">
-        <span className="caps">этап 2 · сумма</span>
+        <span className="caps">шаг 2 · отправлено</span>
         <h2 id="phase-two-done-title" style={{ fontSize: 'var(--t-lg)' }}>
-          {conflict ? 'Сумма столбца уже опубликована' : 'Сумма столбца опубликована'}
+          {conflict ? 'Ваш ответ уже принят' : 'Ваш ответ принят'}
         </h2>
       </div>
 
       <p className="hint">
-        В фазе 1 на сервер ушло конвертов: <strong>{envelopes}</strong>. В фазе 2 они
-        расшифрованы и сложены в сумму столбца слота{' '}
-        <span className="mono">{published?.slot_index ?? '—'}</span>. Ваша доля в оценке
-        каждой альтернативы ушла на сервер вместе с остальными, поэтому её нельзя
-        выделить обратно — ни вам, ни владельцу.
+        Оценки отправлены в зашифрованном виде: {envelopes} фрагментов. Вашу часть
+        никто не видел и не сможет увидеть — ни вы, ни владелец. Это была
+        добровольная отправка, изменить её нельзя.
       </p>
 
       <p className="hint">
         {conflict
-          ? 'Сервер ответил «уже опубликовано»: этот слот отправлял сумму раньше — например, после повторного открытия страницы. Повторная отправка не нужна и была бы отклонена.'
-          : `Опубликовано ${count} из ${required} сумм столбцов. Сессия завершится, когда опубликуют все.`}
+          ? 'Вы уже отправляли ответ раньше — например, если открыть страницу повторно. Повторно отправлять не нужно.'
+          : `Ответ принят у ${count} из ${required}. Голосование закончится, когда ответят все.`}
       </p>
 
       <div className="btn-row">
@@ -101,16 +99,16 @@ export function PhaseTwoPanel(props: PhaseTwoPanelProps): JSX.Element {
     return (
       <section className="card stack" aria-labelledby="phase-two-failed-title">
         <div className="card__head stack stack--tight">
-          <span className="caps">этап 2 · сумма</span>
+          <span className="caps">шаг 2 · отправлено</span>
           <h2 id="phase-two-failed-title" style={{ fontSize: 'var(--t-lg)' }}>
-            Не удалось завершить вторую фазу
+            Ответ не отправился
           </h2>
         </div>
 
         <p className="hint">
-          Барьер уже пройден, доли заморожены, поэтому состояние не изменится само:
-          нужно повторить попытку. Публикация суммы столбца безопасна для повтора —
-          сервер складывает её сам, а приватный ключ не покидал вкладку.
+          Оценки уже отправлены, поэтому просто попробуйте ещё раз. Повторная
+          отправка безопасна: ваши данные не изменятся, а дважды засчитать один
+          ответ невозможно.
         </p>
 
         {error !== null ? (
@@ -131,16 +129,15 @@ export function PhaseTwoPanel(props: PhaseTwoPanelProps): JSX.Element {
   return (
     <section className="card stack" aria-labelledby="phase-two-work-title">
       <div className="card__head stack stack--tight">
-        <span className="caps">этап 2 · сумма</span>
+        <span className="caps">шаг 2 · отправлено</span>
         <h2 id="phase-two-work-title" style={{ fontSize: 'var(--t-lg)' }}>
-          Расшифровываем вашу колонку
+          Завершаем отправку
         </h2>
       </div>
 
       <p className="hint">
-        Все доли заморожены. Сейчас расшифровываются адресованные вашему слоту
-        конверты и складываются в сумму столбца; затем она уйдёт на сервер
-        открытым текстом — и по ней нельзя восстановить оценку ни одного эксперта.
+        Сейчас браузер расшифрует полученные фрагменты и отправит вашу часть
+        суммы. Никто не сможет посмотреть, что именно вы поставили.
       </p>
 
       <div className="stack stack--tight">

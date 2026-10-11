@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { inviteExperts } from '../../api/lobbies';
+import { listContacts } from '../../api/contacts';
 import { useMutation } from '../../hooks/useApi';
 import { useLobbiesStore } from '../../store/lobbies';
-import type { Invitation, LobbyDetail } from '../../types';
+import type { Contact, Invitation, LobbyDetail } from '../../types';
 import { formatDateTime, truncate } from '../../utils/format';
+import { parseInviteeInput, validateInviteeInput } from '../../utils/invites';
+import { ContactsPanel } from '../Contacts/ContactsPanel';
 
 /**
  * §6 задаёт маршрут `/join?token=…`, но §5.2 требует `POST /lobbies/{id}/join?token=…`
@@ -63,7 +66,8 @@ function InvitationRow({
   return (
     <tr>
       <td>
-        <strong>{invitation.username}</strong>
+        <strong>{invitation.username ?? <span className="muted">любой участник</span>}</strong>
+        {invitation.open_slot ? <span className="hint"> · ссылка без адресата</span> : null}
       </td>
       <td>
         <CopyableToken lobbyId={lobbyId} token={invitation.invite_token} />
@@ -82,22 +86,66 @@ function InvitationRow({
 
 export function InvitationList({ lobby }: { lobby: LobbyDetail }): JSX.Element {
   const setCurrent = useLobbiesStore((state) => state.setCurrent);
-  const [username, setUsername] = useState('');
+  // Поле ввода: цифры = ID, буквы = ник. Смешивать можно — «12 alice» разберётся
+  // само; разбор живёт в utils/invites, потому что форма создания лобби
+  // разбирает строку ровно так же иначе пришлось бы держать две копии правил.
+  const [who, setWho] = useState('');
+  const [localError, setLocalError] = useState<string | null>(null);
   const { run, pending, error, clearError } = useMutation(inviteExperts);
 
   const invitations = lobby.invitations;
   const isActive = lobby.status === 'active';
+  const slotsLeft = lobby.experts_required - invitations.length;
+  const whoError = validateInviteeInput(who, 0, 100);
+
+  // Книга подгружается здесь же, а не только на отдельной странице: её наполняют за
+  //ранее, но приглашать по ней удобнее тут, где видно, кого лобби уже ждёт.
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const reloadContacts = useCallback(async () => {
+    try {
+      setContacts(await listContacts());
+    } catch {
+      // Молча: страница лобби не должна ломаться из-за книги. Приглашение по ID
+      // работает и без неё — книга только ускоряет выбор.
+      setContacts([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reloadContacts();
+  }, [reloadContacts]);
 
   async function handleAdd(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    const name = username.trim();
-    if (name === '') return;
-    const added = await run(lobby.id, { usernames: [name] });
+    if (whoError !== null) {
+      setLocalError(whoError);
+      return;
+    }
+    const value = who.trim();
+    if (value === '') return;
+    const added = await run(lobby.id, parseInviteeInput(value));
     if (added !== null) {
-      setUsername('');
+      setWho('');
+      setLocalError(null);
       // Локально добавляем без полной перезагрузки: сервер уже подтвердил.
       setCurrent({ ...lobby, invitations: [...invitations, ...added] });
     }
+  }
+
+  async function handleOpenLink(): Promise<void> {
+    const added = await run(lobby.id, { slots: 1 });
+    if (added !== null) {
+      setCurrent({ ...lobby, invitations: [...invitations, ...added] });
+    }
+  }
+
+  /** Контакт подставляется в поле, а не отправляется сразу: отправку жмёт владелец. */
+  function pickContact(contact: Contact): void {
+    setLocalError(null);
+    clearError();
+    setWho((previous) =>
+      previous.trim() === '' ? String(contact.id) : `${previous.trim()} ${contact.id}`,
+    );
   }
 
   return (
@@ -130,34 +178,82 @@ export function InvitationList({ lobby }: { lobby: LobbyDetail }): JSX.Element {
       )}
 
       {isActive ? (
-        <form className="rule-top stack stack--tight" onSubmit={(event) => void handleAdd(event)}>
-          <div className="field" style={{ maxWidth: '22rem' }}>
-            <label htmlFor="invite-username">Пригласить ещё одного эксперта</label>
+        <div className="rule-top stack stack--tight">
+          <form className="stack stack--tight" onSubmit={(event) => void handleAdd(event)}>
+            <div className="field" style={{ maxWidth: '26rem' }}>
+              <label htmlFor="invite-who">Пригласить ещё одного</label>
+              <div className="edit-row">
+                <input
+                  id="invite-who"
+                  className="input"
+                  value={who}
+                  autoComplete="off"
+                  placeholder="12 alice 13"
+                  onChange={(event) => {
+                    clearError();
+                    setLocalError(null);
+                    setWho(event.target.value);
+                  }}
+                />
+                <button type="submit" className="btn" disabled={pending || who.trim() === ''}>
+                  {pending ? 'Выдаём…' : 'Пригласить'}
+                </button>
+              </div>
+              {localError !== null ? (
+                <p className="hint hint--error" role="alert">
+                  {localError}
+                </p>
+              ) : (
+                <p className="hint">
+                  Напишите <strong>ID</strong> (его видно в шапке) или имя пользователя.
+                  Можно оба сразу через пробел: <span className="mono">12 alice</span>.
+                </p>
+              )}
+            </div>
+          </form>
+
+          <ContactsPanel
+          contacts={contacts}
+          onChanged={reloadContacts}
+          onPick={pickContact}
+          pickedIds={parseInviteeInput(who).user_ids}
+        />
+
+          {/* Ссылка без адресата — когда не нужно знать, кто именно придёт. */}
+          <div className="field" style={{ maxWidth: '26rem' }}>
+            <label htmlFor="invite-open">Ссылка для любого</label>
             <div className="edit-row">
               <input
-                id="invite-username"
+                id="invite-open"
                 className="input"
-                value={username}
-                autoComplete="off"
-                placeholder="username"
-                onChange={(event) => {
-                  clearError();
-                  setUsername(event.target.value);
-                }}
+                value="без адресата"
+                readOnly
+                aria-describedby="invite-open-hint"
               />
-              <button type="submit" className="btn" disabled={pending || username.trim() === ''}>
-                {pending ? 'Выдаём…' : 'Выдать токен'}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleOpenLink()}
+                disabled={pending || slotsLeft <= 0}
+              >
+                {pending ? 'Выдаём…' : 'Выдать ссылку'}
               </button>
             </div>
+            <p className="hint" id="invite-open-hint">
+              Такую ссылку может открыть любой зарегистрированный. Им можно
+              поделиться в общем чате — кто откроет, тот и участвует.
+              {slotsLeft > 0 ? ` Осталось мест: ${slotsLeft}.` : ' Мест больше нет.'}
+            </p>
           </div>
+
           {error !== null ? (
             <p className="hint hint--error" role="alert">
               {error}
             </p>
           ) : null}
-        </form>
+        </div>
       ) : (
-        <p className="hint">Сессия завершена — новые приглашения не выдаются.</p>
+        <p className="hint">Голосование завершено — новых приглашений не выдать.</p>
       )}
     </section>
   );

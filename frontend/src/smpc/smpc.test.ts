@@ -138,7 +138,10 @@ describe('splitSecret — инварианты §3.1', () => {
     expect(() => splitSecret(1.5, 3)).toThrow(SmpcError);
     expect(() => splitSecret(Number.NaN, 3)).toThrow(SmpcError);
     expect(() => splitSecret(1, 0)).toThrow(SmpcError);
-    expect(() => splitSecret(1, 21)).toThrow(SmpcError);
+    // Граница берётся от константы, а не зашивается числом: предел K поднимали
+    // с 20 до 100, и литерал `21` перестал быть «чуть выше предела» — он стал
+    // допустимым значением, из-за чего проверка перестала что-либо утверждать.
+    expect(() => splitSecret(1, MAX_SHARES + 1)).toThrow(SmpcError);
     expect(() => splitSecret(1, 2.5)).toThrow(SmpcError);
   });
 

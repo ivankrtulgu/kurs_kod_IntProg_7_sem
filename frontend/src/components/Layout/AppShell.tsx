@@ -24,7 +24,7 @@ export function AppShell(): JSX.Element {
             </span>
             <span className="brand__text">
               <span className="brand__name">Конфиденциальное ранжирование</span>
-              <span className="brand__tag">аддитивное разбиение секрета</span>
+              <span className="brand__tag">оценки остаются конфиденциальными</span>
             </span>
           </div>
           <Nav />
@@ -38,10 +38,10 @@ export function AppShell(): JSX.Element {
       <footer className="shell__foot">
         <div className="shell__foot-inner">
           <span>
-            Исходные оценки разбиваются на доли в браузере и не передаются на сервер: сервер видит
-            только <span className="mono">K</span> случайных целых на альтернативу.
+            Сервер не видит ваших оценок: он получает только зашифрованные части и
+            считает общую сумму.
           </span>
-          <span className="mono xs">SMPC · Web Crypto · W</span>
+          <span className="mono xs">заряжено в браузере</span>
         </div>
       </footer>
     </div>

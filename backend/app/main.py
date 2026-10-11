@@ -15,7 +15,16 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.database import apply_migrations, close_pool, create_pool, fetchval
-from app.routers import crypto_peers, lobbies, results, shares, users, voting
+from app.routers import (
+    contacts,
+    crypto_peers,
+    friend_requests,
+    lobbies,
+    results,
+    shares,
+    users,
+    voting,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -73,6 +82,11 @@ def create_app() -> FastAPI:
         )
 
     application.include_router(users.router)
+    # Friend requests before contacts on purpose: the request flow is the only way a
+    # contact comes into existence, so reading them in that order keeps the mounting
+    # consistent with the lifecycle rather than looking arbitrary.
+    application.include_router(friend_requests.router)
+    application.include_router(contacts.router)
     application.include_router(lobbies.router)
     # The encrypted share relay MUST be mounted. `voting` keeps only the WebSocket
     # (see its module docstring), so before this line existed the server exposed no

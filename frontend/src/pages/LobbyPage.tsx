@@ -22,10 +22,16 @@ export function LobbyPage(): JSX.Element {
 
   useEffect(() => {
     if (token === null) return;
-    // Смена id в маршруте должна сбрасывать прежнее лобби, иначе мигнёт чужой заголовок.
-    if (lobby !== null && lobby.id !== lobbyId) setCurrent(null);
+    // `lobby` is deliberately NOT a dependency here. `fetchLobby` replaces `current`
+    // with a fresh object on every call, so depending on it re-runs this effect, which
+    // fetches again, which replaces it again — an unbounded loop measured at roughly
+    // 80 GET/s against the backend. The stale-lobby reset is read imperatively for the
+    // same reason: it needs the value at this instant, not a subscription that fires
+    // on every refresh.
+    const stale = useLobbiesStore.getState().current;
+    if (stale !== null && stale.id !== lobbyId) setCurrent(null);
     void fetchLobby(lobbyId);
-  }, [token, lobbyId, lobby, fetchLobby, setCurrent]);
+  }, [token, lobbyId, fetchLobby, setCurrent]);
 
   // Сессия только что закрылась: обновляем детали, чтобы появились итоги.
   useEffect(() => {

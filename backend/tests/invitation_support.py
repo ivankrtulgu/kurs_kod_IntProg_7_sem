@@ -38,13 +38,20 @@ async def account(client: httpx.AsyncClient, username: str) -> tuple[dict[str, s
 
 
 def body(invited: list[str], **overrides: object) -> dict[str, object]:
+    """Тело ``POST /lobbies``. Пустой ``invited`` не отправляется вовсе.
+
+    Так тест может приглашать по ID или выдать универсальную ссылку, не подставляя
+    фиктивный ник: пустой список — это ровно то, что отвергает модель
+    («пригласите хотя бы одного»), и он мешал бы тестировать другие пути.
+    """
     payload: dict[str, object] = {
         "title": "Invitation path",
         "voting_type": "ranking",
         "alternatives": ["A", "B", "C"],
         "experts_required": 3,
-        "invited_usernames": invited,
     }
+    if invited:
+        payload["invited_usernames"] = invited
     payload.update(overrides)
     return payload
 
@@ -91,10 +98,16 @@ async def join(
     )
 
 
-async def participants(raw_pool: Pool, lobby_id: int) -> list[int]:
+async def participants(raw_pool: Pool, lobby_id: int) -> list[int | None]:
+    """User ids of the roster in insertion order; ``None`` for an unclaimed open slot.
+
+    ``None`` is a real roster value, not an omission: a link issued with no
+    addressee is a row whose ``user_id`` is still NULL until somebody claims it,
+    and ``int(None)`` here would mask that distinction as a TypeError.
+    """
     async with raw_pool.acquire() as connection:
         rows = await connection.fetch(
             "SELECT user_id FROM lobby_participants WHERE lobby_id = $1 ORDER BY id",
             lobby_id,
         )
-    return [int(row["user_id"]) for row in rows]
+    return [None if row["user_id"] is None else int(row["user_id"]) for row in rows]

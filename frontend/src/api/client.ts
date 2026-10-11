@@ -65,7 +65,8 @@ export function setUnauthorizedHandler(handler: () => void): void {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  /** `PUT` используется адресной книгой (`PUT /contacts/{id}`) — идемпотентно. */
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   /** Тело запроса; сериализуется в JSON. */
   body?: unknown;
   query?: Record<string, string | number | boolean | undefined>;
@@ -179,6 +180,21 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   return payload as T;
+}
+
+/**
+ * Запрос без тела в ответе (`DELETE` → `204`).
+ *
+ * Возвращает `true`, а не `void`, и это не перестраховка, а necessity: `readBody`
+ * для 204/205 отдаёт `null`, а `useMutation.run` тем же `null` помечает провал. С
+ * обычным `Promise<void>` успешный от��ет неотличим от ошибки, поэтому проверка
+ * «успех ли это» всегда была ложной — и удалённый контакт оставался на экране до
+ * перезагрузки страницы. Здесь успех выражен явно, поэтому `run(...) !== null`
+ * означает ровно то, что должен.
+ */
+export async function apiNoContent(path: string, options: RequestOptions = {}): Promise<true> {
+  await apiRequest<null>(path, { ...options, method: 'DELETE' });
+  return true;
 }
 
 /** Человекочитаемый текст любой ошибки, включая не-ApiError. */

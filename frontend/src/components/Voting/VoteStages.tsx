@@ -60,16 +60,10 @@ export function VoteStages(props: VoteStagesProps): JSX.Element {
     onForget,
   } = props;
 
-  // Не список значений, а имя слота поимённо: расхождение ключей показываем
-  // эксперту как «ваш слот», иначе сообщение про чужой ключ нечитаемо.
-  const slotName =
-    peers.peers.find((peer) => peer.slotIndex === peers.mySlot)?.username ?? '—';
-
   if (peers.error !== null) {
     return (
       <p className="note note--danger" role="alert">
-        {peers.error} Обновите страницу: без списка слотов и их ключей оценку зашифровать
-        нечем.
+        {peers.error} Обновите страницу и попробуйте ещё раз.
       </p>
     );
   }
@@ -79,7 +73,6 @@ export function VoteStages(props: VoteStagesProps): JSX.Element {
   if (peers.keyConflict) {
     return (
       <KeyLostNotice
-        username={slotName}
         hasVoted={lobby.has_voted || sealed !== null}
         onForget={onForget}
       />

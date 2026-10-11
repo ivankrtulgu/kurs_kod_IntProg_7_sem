@@ -28,7 +28,9 @@ from app.services.invitees import (
     ALREADY_INVITED,
     PARTICIPANT_UNIQUE_CONSTRAINT,
     existing_invitee_ids,
+    reject_duplicate_invitees,
     resolve_invitees,
+    resolve_user_ids,
 )
 from app.services.invitations import generate_invite_token
 from app.services.lobby_state import load_counts, lobby_state_event, manager
@@ -42,7 +44,7 @@ from app.services.slots import (
 router = APIRouter(prefix="/lobbies", tags=["lobbies"])
 
 _LIST_SQL = """
-SELECT l.id, l.owner_id, l.title, l.voting_type, l.status, l.experts_required,
+SELECT l.id, l.owner_id, l.title, l.description, l.voting_type, l.status, l.experts_required,
        l.alternatives, l.created_at, l.completed_at,
        (SELECT COUNT(*) FROM lobby_participants p
          WHERE p.lobby_id = l.id AND p.token_used) AS joined_count,
@@ -51,17 +53,27 @@ SELECT l.id, l.owner_id, l.title, l.voting_type, l.status, l.experts_required,
        EXISTS (SELECT 1 FROM share_blobs s
                  JOIN lobby_participants sp
                    ON sp.lobby_id = s.lobby_id AND sp.slot_index = s.sender_slot
-                WHERE s.lobby_id = l.id AND sp.user_id = $1) AS has_voted
+                WHERE s.lobby_id = l.id AND sp.user_id = $1) AS has_voted,
+       -- Слот вызывающего в ЭТОМ лобби: `null`, если его нет в списке приглашённых.
+       -- Поле добавлено вместе с правом владельца участвовать: раньше страница
+       -- голосования отказывала владельцу безусловно, и отличить «владелец, который
+       -- пригласил себя» от «владельца, которого не пригласили» было нечем.
+       (SELECT p.slot_index FROM lobby_participants p
+         WHERE p.lobby_id = l.id AND p.user_id = $1) AS my_slot
   FROM lobbies l
  WHERE l.owner_id = $1
     OR EXISTS (SELECT 1 FROM lobby_participants p
                 WHERE p.lobby_id = l.id AND p.user_id = $1 AND p.token_used)
  ORDER BY l.created_at DESC, l.id DESC
 """
+#: LEFT JOIN, а не JOIN: у универсального слота `user_id IS NULL`, и INNER JOIN
+#: молча выбросил бы его из списка — владелец не увидел бы выданные им ссылки.
+#: `open` в ответе отличает «слот без адресата» от приглашения конкретному человеку.
 _INVITATIONS_SQL = """
-SELECT p.user_id, u.username, p.invite_token, p.token_used, p.joined_at
+SELECT p.user_id, u.username, p.invite_token, p.token_used, p.joined_at,
+       (p.user_id IS NULL) AS open_slot
   FROM lobby_participants p
-  JOIN users u ON u.id = p.user_id
+  LEFT JOIN users u ON u.id = p.user_id
  WHERE p.lobby_id = $1
  ORDER BY p.id
 """
@@ -73,6 +85,13 @@ SELECT id, lobby_id, user_id, token_used
 _INSERT_PARTICIPANT_SQL = """
 INSERT INTO lobby_participants (lobby_id, user_id, invite_token, slot_index)
 VALUES ($1, $2, $3, $4)
+"""
+#: Универсальная ссылка: слот без адресата (``user_id IS NULL``). Занимает его
+#: любой зарегистрировавшийся, открывший ссылку, — в этом и смысл «пригласить не
+#: конкретного человека». Колонка ``user_id`` nullable именно ради этого случая.
+_INSERT_OPEN_PARTICIPANT_SQL = """
+INSERT INTO lobby_participants (lobby_id, user_id, invite_token, slot_index)
+VALUES ($1, NULL, $2, $3)
 """
 _JOIN_PUBLISH_KEY_SQL = """
 UPDATE lobby_participants SET token_used = TRUE, joined_at = NOW(), public_key = $2
@@ -102,9 +121,16 @@ def _summary(lobby: asyncpg.Record, user_id: int) -> LobbySummary:
         id=lobby["id"],
         owner_id=lobby["owner_id"],
         title=lobby["title"],
+        # The list card renders the description, and it was missing here while the
+        # frontend type claimed it existed -- so the card read `undefined` and, next to
+        # a stale `alternatives` field, took the whole page down. Both ends of a wire
+        # field must be stated once and agree; see `LobbySummary` in types/index.ts.
+        description=lobby["description"],
         voting_type=lobby["voting_type"],
         status=lobby["status"],
         experts_required=lobby["experts_required"],
+        # `alternatives_count`, never `alternatives`: the list must not carry the names,
+        # and a caller that expects them gets a compile error instead of a crash.
         alternatives_count=len(lobby["alternatives"]),
         joined_count=lobby["joined_count"],
         submitted_count=lobby["submitted_count"],
@@ -112,6 +138,7 @@ def _summary(lobby: asyncpg.Record, user_id: int) -> LobbySummary:
         completed_at=lobby["completed_at"],
         is_owner=lobby["owner_id"] == user_id,
         has_voted=bool(lobby["has_voted"]),
+        my_slot=None if lobby["my_slot"] is None else int(lobby["my_slot"]),
     )
 
 
@@ -127,12 +154,16 @@ async def _detail(lobby: asyncpg.Record, access: LobbyAccess, user_id: int) -> L
                 invite_token=row["invite_token"],
                 token_used=row["token_used"],
                 joined_at=row["joined_at"],
+                open_slot=bool(row["open_slot"]),
             )
             for row in rows
         ]
     return LobbyDetail(
         **_summary(lobby, user_id).model_dump(),
-        description=lobby["description"],
+        # `description` arrives inside the summary dump -- it is inherited from
+        # LobbySummary since the list card renders it. Passing it again here would be
+        # a duplicate keyword argument, which is exactly what a redeclared model field
+        # invites; the field now has a single owner.
         alternatives=list(lobby["alternatives"]),
         score_min=lobby["score_min"],
         score_max=lobby["score_max"],
@@ -147,7 +178,18 @@ async def create_lobby(
     """Create a lobby, its alternative list and one invitation token per expert."""
     pool = get_pool()
     score_min, score_max = payload.resolved_score_range()
-    invitees = await resolve_invitees(pool, payload.invited_usernames, user.id)
+    # Тот же разбор трёх способов приглашения, что и у POST /{id}/invite: ID —
+    # основной путь, ник — удобный, ссылки без адресата — для «кого угодно».
+    by_id = await resolve_user_ids(pool, payload.invited_user_ids)
+    by_name = await resolve_invitees(pool, payload.invited_usernames, user.id)
+    # Ключ через `#` исключает столкновение, когда в одном запросе смешаны ID и
+    # ник: без него `alice` и `#alice` схлопнулись бы в одну запись. Побочный
+    # эффект — один человек под двумя ключами (`#7` и `alice`) проходит проверку
+    # словаря, поэтому дубликат ловится отдельно, до INSERT: иначе его поймал бы
+    # только UNIQUE(lobby_id, user_id) и отдал сырой UniqueViolation наружу, то
+    # есть 500 на запросе, чей дефект виден во входных данных.
+    invitees = {**by_name, **{f"#{uid}": uid for uid in by_id}}
+    reject_duplicate_invitees(invitees)
     async with pool.acquire() as conn, conn.transaction():
         lobby = await conn.fetchrow(
             """
@@ -165,19 +207,27 @@ async def create_lobby(
             score_min,
             score_max,
         )
-        for username, slot in zip(
-            payload.invited_usernames,
-            _next_slots(
-                await next_slot_index(conn, int(lobby["id"]), payload.experts_required),
-                len(payload.invited_usernames),
-                payload.experts_required,
-            ),
-            strict=True,
+        # Сначала безымянные слоты, затем именные: владельцу полезнее получить
+        # «место на любого» раньше, чем расходуемое именное (как и в /invite).
+        slots = _next_slots(
+            await next_slot_index(conn, int(lobby["id"]), payload.experts_required),
+            payload.requested_slots,
+            payload.experts_required,
+        )
+        for slot in slots[: payload.open_links]:
+            await conn.execute(
+                _INSERT_OPEN_PARTICIPANT_SQL,
+                lobby["id"],
+                generate_invite_token(),
+                slot,
+            )
+        for (user_id, slot) in zip(
+            invitees.values(), slots[payload.open_links :], strict=True
         ):
             await conn.execute(
                 _INSERT_PARTICIPANT_SQL,
                 lobby["id"],
-                invitees[username],
+                user_id,
                 generate_invite_token(),
                 slot,
             )
@@ -230,7 +280,15 @@ async def invite_experts(
             status_code=status.HTTP_409_CONFLICT, detail="lobby is already completed"
         )
     pool = get_pool()
-    invitees = await resolve_invitees(pool, payload.usernames, user.id)
+    # ID — основной путь, ник — удобный. Оба разрешаются до общего user_id, дальше
+    # разницы нет: слот выдаётся одинаково, токен одноразовый.
+    by_id = await resolve_user_ids(pool, payload.user_ids)
+    by_name = await resolve_invitees(pool, payload.usernames, user.id)
+    invitees = {**by_name, **{f"#{uid}": uid for uid in by_id}}
+    # Один человек под двумя ключами (`#7` и `alice`) не пересекается как словарь,
+    # поэтому поймать его может только этот чек: иначе запрос упал бы сырым
+    # UniqueViolation и вернул 500 вместо 400 на опечатке во входных данных.
+    reject_duplicate_invitees(invitees)
     if await existing_invitee_ids(pool, lobby_id, list(invitees.values())):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -239,16 +297,31 @@ async def invite_experts(
     try:
         async with pool.acquire() as conn, conn.transaction():
             experts_required = int(access.lobby["experts_required"])
+            # Универсальные ссылки занимают слоты первыми: они не привязаны к
+            # конкретному человеку, и владельцу полезнее получить «слот на любого»
+            # раньше, чем расходуемый именной слот.
+            requested = int(payload.slots) + len(invitees)
             slots = _next_slots(
                 await next_slot_index(conn, lobby_id, experts_required),
-                len(payload.usernames),
+                requested,
                 experts_required,
             )
-            for username, slot in zip(payload.usernames, slots, strict=True):
+            # Слоты без адресата: user_id = NULL. Такая строка не привязана ни к кому,
+            # и её занимает тот, кто первым откроет ссылку под этим слотом.
+            for slot in slots[: int(payload.slots)]:
+                await conn.execute(
+                    _INSERT_OPEN_PARTICIPANT_SQL,
+                    lobby_id,
+                    generate_invite_token(),
+                    slot,
+                )
+            for (user_id, slot) in zip(
+                invitees.values(), slots[int(payload.slots) :], strict=True
+            ):
                 await conn.execute(
                     _INSERT_PARTICIPANT_SQL,
                     lobby_id,
-                    invitees[username],
+                    user_id,
                     generate_invite_token(),
                     slot,
                 )
@@ -279,16 +352,22 @@ async def invite_experts(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=ALREADY_INVITED
         ) from exc
+    # Возвращаем только то, что добавлено этим вызовом: иначе в ответе окажутся
+    # приглашения прошлых вызовов, и владелец не отличит новые от старых.
+    # `user_id IS NULL` — это и есть новые универсальные слоты, поэтому их нельзя
+    # отсечь по user_id, как именные.
     added = await pool.fetch(_INVITATIONS_SQL, lobby_id)
+    wanted = set(invitees.values())
     return [
         Invitation(
             username=row["username"],
             invite_token=row["invite_token"],
             token_used=row["token_used"],
             joined_at=row["joined_at"],
+            open_slot=bool(row["open_slot"]),
         )
         for row in added
-        if row["user_id"] in set(invitees.values())
+        if bool(row["open_slot"]) or row["user_id"] in wanted
     ]
 
 
@@ -310,7 +389,35 @@ async def join_lobby(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail="invitation token was already used"
             )
-        if participant["user_id"] != user.id:
+        # Строка с `user_id IS NULL` — универсальная ссылка, ещё не занятая
+        # никем. Её может активировать любой зарегистрированный: в этом и смысл
+        # ссылки «без адресата».
+        #
+        # Человек, который УЖЕ приглашён именем, не может занять свободный слот
+        # иначе: одна и та же учётка получила бы две строки в одном лобби, и
+        # `UNIQUE(lobby_id, user_id)` упал бы сырым UniqueViolation наружу — то
+        # есть 500 вместо понятного 409. Проверка идёт по всем участникам лобби,
+        # а не только по текущему слоту, иначе дубль возник бы на второй ссылке.
+        if participant["user_id"] is None:
+            if (
+                await conn.fetchval(
+                    "SELECT 1 FROM lobby_participants"
+                    " WHERE lobby_id = $1 AND user_id = $2",
+                    lobby_id,
+                    user.id,
+                )
+                is not None
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=ALREADY_INVITED,
+                )
+            await conn.execute(
+                "UPDATE lobby_participants SET user_id = $2 WHERE id = $1",
+                participant["id"],
+                user.id,
+            )
+        elif participant["user_id"] != user.id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="this invitation token belongs to a different account",

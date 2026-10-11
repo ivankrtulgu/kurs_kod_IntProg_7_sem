@@ -15,14 +15,18 @@ function concordanceMeaning(w: number | null): string {
 export function ConcordanceCard({ w }: { w: number | null }): JSX.Element {
   return (
     <div className="card card--sunk stack stack--tight">
-      <span className="caps">коэффициент конкордации</span>
+      <span className="caps">насколько согласны эксперты</span>
 
       <div className="concordance">
         <span className="concordance__value num">{formatNullable(w, 3)}</span>
         <span className="concordance__scale num">0 … 1</span>
       </div>
 
-      <div className="meter" role="img" aria-label={`W = ${formatNullable(w, 3)}`}>
+      <div
+        className="meter"
+        role="img"
+        aria-label={`Согласованность экспертов: ${formatNullable(w, 3)} из 1`}
+      >
         <div className="meter__fill" style={{ width: asPercent(w ?? 0) }} />
       </div>
 
@@ -30,13 +34,12 @@ export function ConcordanceCard({ w }: { w: number | null }): JSX.Element {
 
       {w !== null ? (
         <p className="hint">
-          W считается по суммам рангов, полученным сложением долей. Индивидуальные оценки для
-          этого не нужны и не восстанавливаются.
+          Считается по общим суммам. Индивидуальные оценки для этого не нужны и не
+          восстанавливаются.
         </p>
       ) : (
         <p className="hint">
-          Для W нужны минимум два эксперта и ненулевой знаменатель формулы — иначе коэффициент
-          не определён.
+          Нужно минимум два эксперта, иначе сравнивать не с чем.
         </p>
       )}
     </div>

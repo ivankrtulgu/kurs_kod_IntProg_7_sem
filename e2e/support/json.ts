@@ -97,6 +97,7 @@ export function requireNullableString(
   return value;
 }
 
+/** `number | null` — например `concordance_w`, `tie_correction_sum`. */
 export function requireNullableNumber(
   source: Record<string, unknown>,
   key: string,
@@ -105,6 +106,26 @@ export function requireNullableNumber(
   const value = source[key];
   if (value === null) return null;
   if (typeof value !== 'number' || !Number.isFinite(value)) fail(context, key, 'number|null', value);
+  return value;
+}
+
+/**
+ * `integer | null` — например `my_slot`.
+ *
+ * Отдельная функция, а не `requireNullableNumber`: номер слота это не «число»,
+ * а идентификатор. `my_slot: 1.5` прошёл бы числовую проверку и сломал бы
+ * адресацию конвертов, поэтому целочисленность проверяется здесь же.
+ */
+export function requireNullableInteger(
+  source: Record<string, unknown>,
+  key: string,
+  context: string,
+): number | null {
+  const value = source[key];
+  if (value === null) return null;
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    fail(context, key, 'integer|null', value);
+  }
   return value;
 }
 

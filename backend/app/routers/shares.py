@@ -319,6 +319,45 @@ async def shares_inbox(
     )
 
 
+_LOCK_LOBBY_SQL = "SELECT id, status FROM lobbies WHERE id = $1 FOR UPDATE"
+#: The projection `compute_and_store_results` reads. Deliberately the same fields the
+#: caller already had via `LobbyAccess`, so the numbers checked against the invariant
+#: are the lobby's own, not a re-read with different semantics.
+_FINALIZE_LOBBY_SQL = """
+SELECT id, voting_type, status, experts_required, alternatives, score_min, score_max
+  FROM lobbies
+ WHERE id = $1
+"""
+
+
+async def _finalize_if_complete(
+    pool: asyncpg.Pool, lobby_id: int, experts_count: int
+) -> bool:
+    """Compute and store results once every slot's ``A_k`` is committed.
+
+    Runs after the publishing transaction has committed and takes a row lock on the
+    lobby, so concurrent finalizers queue up instead of all reading the same partial
+    set. The last one through sees the complete set and finishes the session.
+
+    Returns whether *this* call is the one that closed the lobby, which is what the
+    response reports back to the expert who happened to publish last.
+    """
+    async with pool.acquire() as conn, conn.transaction():
+        # FOR UPDATE first: the lock is taken before the set is read, otherwise two
+        # finalizers could both read a partial set and then both proceed.
+        locked = await conn.fetchrow(_LOCK_LOBBY_SQL, lobby_id)
+        if locked is None or locked["status"] == "completed":
+            return False
+        published = await published_slot_indices(conn, lobby_id)
+        if not every_slot_published(published, experts_count):
+            return False
+        lobby = await conn.fetchrow(_FINALIZE_LOBBY_SQL, lobby_id)
+        if lobby is None:  # pragma: no cover - the lock just proved the row exists
+            return False
+        await compute_and_store_results(conn, lobby)
+        return True
+
+
 @router.post("/{lobby_id}/publish-aggregate", response_model=PublishAggregateResponse)
 async def publish_aggregate(
     lobby_id: int,
@@ -413,6 +452,24 @@ async def publish_aggregate(
         counts = await load_counts(pool, lobby_id)
         if counts is not None:
             await manager.broadcast(lobby_id, votes_updated_event(counts))
+    else:
+        # ГОНКА ЗАВЕРШЕНИЯ. Публикации `A_k` приходят почти одновременно — фаза 2
+        # у каждого эксперта стартует по своему опросу, — и каждая проверяет «все ли
+        # слоты опубликованы` внутри СВОЕЙ транзакции, то есть видит только уже
+        # закоммиченные строки. При трёх одновременных публикациях каждая успевает
+        # увидеть неполный набор, и итоги не считает НИКТО: лобби навсегда остаётся
+        # `active`, все `A_k` на месте, а `GET /results` отвечает 409. Наблюдалось
+        # именно так.
+        #
+        # Повторная попытка делается ПОСЛЕ коммита и под блокировкой строки лобби:
+        # финализаторы выстраиваются в очередь, и последний из них видит полный набор.
+        # Повтор безопасен: `lobby_results.lobby_id` UNIQUE, а сама функция
+        # завершает сессию, поэтому выигрывает ровно один.
+        completed_now = await _finalize_if_complete(pool, lobby_id, experts_count)
+        if completed_now:
+            counts = await load_counts(pool, lobby_id)
+            if counts is not None:
+                await manager.broadcast(lobby_id, votes_updated_event(counts))
     status_row = await pool.fetchrow(_LOBBY_STATUS_SQL, lobby_id)
     lobby_status = "active" if status_row is None else str(status_row["status"])
     return PublishAggregateResponse(

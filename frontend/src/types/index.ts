@@ -47,15 +47,70 @@ export function isVotingType(value: unknown): value is VotingType {
 }
 
 export interface Invitation {
-  username: string;
+  /** `null` у ссылки без адресата: слот не привязан к конкретному человеку. */
+  username: string | null;
   invite_token: string;
   token_used: boolean;
   joined_at: string | null;
+  /** Слот выдан без адресата: занясть может любой зарегистрированный. */
+  open_slot: boolean;
 }
 
 export interface JoinResponse {
   lobby_id: number;
   user_id: number;
+}
+
+/**
+ * Контакт — сохранённый человек из адресной книги, приглашаемый по `id`.
+ *
+ * `label` — личная заметка владельца («Иван из логистики»): она делает список
+ * читаемым, но принадлежит только владельцу и никуда не отправляется. Хранится
+ * вместе с двумя id и датой — оценок в контакте нет и быть не может.
+ */
+export interface Contact {
+  id: number;
+  username: string;
+  created_at: string;
+  label: string | null;
+}
+
+/** Тело `PATCH /contacts/{id}`: `null` — снять заметку и показать ник. */
+export interface PatchContactRequest {
+  label: string | null;
+}
+
+/** Статус запроса: сервер хранит его в `friend_requests.status` с CHECK-ограничением. */
+export type FriendRequestStatus = 'pending' | 'approved' | 'declined';
+
+/**
+ * Запрос в контакты. Ник не доказывает личность — его может занять кто угодно, —
+ * поэтому контакт появляется только после того, как адресат сам подтвердил, что это он.
+ */
+export interface FriendRequest {
+  id: number;
+  from_user_id: number;
+  from_username: string;
+  to_user_id: number;
+  to_username: string;
+  status: FriendRequestStatus;
+  created_at: string;
+  decided_at: string | null;
+  /** Своя пометка отправителя. Адресату она не показывается. */
+  label: string | null;
+}
+
+/** Тело `POST /friend-requests`: кому писать и как его назвать. Ровно одно из двух. */
+export interface SendRequestBody {
+  user_id?: number;
+  username?: string;
+  label?: string | null;
+}
+
+/** `GET /friend-requests` — входящие и исходящие одним ответом. */
+export interface FriendRequests {
+  incoming: FriendRequest[];
+  outgoing: FriendRequest[];
 }
 
 /** `GET /lobbies` — элемент списка. */
@@ -65,21 +120,33 @@ export interface LobbySummary {
   title: string;
   description: string | null;
   voting_type: VotingType;
-  alternatives: string[];
   experts_required: number;
   status: LobbyStatus;
-  score_min: number | null;
-  score_max: number | null;
+  /**
+   * Только число, а не список альтернатив: `/lobbies` не отдаёт названия.
+   *
+   * Раньше здесь стояло `alternatives: string[]`, которого в ответе нет, — и
+   * `LobbyList` читал `lobby.alternatives.length`, из-за чего страница падала в
+   * белый экран у каждого, у кого есть хоть одно лобби. Тип обязан совпадать с
+   * проводом: отсутствующее поле должно давать ошибку компиляции, а не падение.
+   */
+  alternatives_count: number;
   created_at: string;
   completed_at: string | null;
   is_owner: boolean;
   has_voted: boolean;
+  /** Слот вызывающего в этом лобби; `null`, если его нет среди приглашённых. */
+  my_slot: number | null;
   joined_count: number;
   submitted_count: number;
 }
 
 /** `GET /lobbies/{id}` и `POST /lobbies` — детали. `invitations` только для owner. */
 export interface LobbyDetail extends LobbySummary {
+  /** Названия альтернатив и границы шкалы есть только здесь, не в списке. */
+  alternatives: string[];
+  score_min: number | null;
+  score_max: number | null;
   invitations: Invitation[];
 }
 
@@ -89,13 +156,23 @@ export interface CreateLobbyRequest {
   voting_type: VotingType;
   alternatives: string[];
   experts_required: number;
-  invited_usernames: string[];
+  /** Пригласить по ID — основной способ, см. `InviteRequest`. */
+  invited_user_ids?: number[];
+  invited_usernames?: string[];
+  /** Сколько выдать ссылок без адресата. */
+  open_links?: number;
   score_min?: number | null;
   score_max?: number | null;
 }
 
+/** Тело `POST /lobbies/{id}/invite`: хотя бы одно из трёх полей должно быть непустым. */
 export interface InviteRequest {
-  usernames: string[];
+  /** Пригласить по внутреннему ID (то, что видно в шапке профиля). */
+  user_ids?: number[];
+  /** Пригласить по нику — если человек уже известен. */
+  usernames?: string[];
+  /** Выдать N ссылок без адресата: занясть может любой зарегистрированный. */
+  slots?: number;
 }
 
 // ── Voting: зашифрованный релей долей (§5.3) ─────────────────────────────────

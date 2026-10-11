@@ -9,7 +9,6 @@ export function VotePage(): JSX.Element {
   const params = useParams<{ id: string }>();
   const token = useAuthStore((state) => state.token);
   const lobby = useLobbiesStore((state) => state.current);
-  const loading = useLobbiesStore((state) => state.currentLoading);
   const accessError = useLobbiesStore((state) => state.accessError);
   const fetchLobby = useLobbiesStore((state) => state.fetchLobby);
 
@@ -25,11 +24,13 @@ export function VotePage(): JSX.Element {
   }
   if (!valid) return <Navigate to="/lobbies" replace />;
 
-  if (loading && lobby === null) {
-    return <div className="skeleton" style={{ height: '22rem' }} />;
-  }
-
-  if (accessError !== null) {
+  // Порядок проверок важен. На первом кадре стор ещё пуст (`current === null`,
+// `currentLoading === false`), и проверка «это не то лобби» успевала сработать
+// раньше ответа сервера: страница делала `replace` на `/lobbies/{id}` и голосование
+// оказывалось недостижимым — редирект в ту же секунду, когда ключи уже собраны.
+// Поэтому «ещё грузим» (`lobby === null` без ошибки) показываем скелетоном, а
+// уводить разрешаем только когда загружено лобби с ДРУГИМ id.
+if (accessError !== null) {
     return (
       <div className="deny">
         <div className="deny__mark" aria-hidden="true">
@@ -46,10 +47,13 @@ export function VotePage(): JSX.Element {
     );
   }
 
-  if (lobby === null || lobby.id !== lobbyId) return <Navigate to={`/lobbies/${lobbyId}`} replace />;
+  if (lobby === null) return <div className="skeleton" style={{ height: '22rem' }} />;
 
-  // Владелец не участник (§5.2), а повторная отправка вернула бы 409.
-  if (lobby.is_owner) {
+  if (lobby.id !== lobbyId) return <Navigate to={`/lobbies/${lobbyId}`} replace />;
+
+  // Владелец голосует наравне с остальными, ЕСЛИ он в списке приглашённых.
+  // Если его не пригласили, у него нет слота, и страница не его.
+  if (lobby.is_owner && !lobby.has_voted && lobby.my_slot === null) {
     return (
       <div className="deny">
         <div className="deny__mark" aria-hidden="true">
@@ -57,7 +61,8 @@ export function VotePage(): JSX.Element {
         </div>
         <h2>Вы не эксперт этой сессии</h2>
         <p className="lede" style={{ margin: 'var(--s-3) auto 0' }}>
-          Владелец лобби не голосует: он видит итог и аудит-лог, но не подаёт оценки.
+          Владелец может участвовать в голосовании, но только если пригласил сам себя. В этом лобби
+          вас в списке участников нет.
         </p>
         <p className="hint" style={{ marginTop: 'var(--s-4)' }}>
           <Link to={`/lobbies/${lobbyId}`}>К лобби</Link>

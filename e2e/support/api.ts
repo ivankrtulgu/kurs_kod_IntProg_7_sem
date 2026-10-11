@@ -39,6 +39,7 @@ import {
   requireInteger,
   requireIntMap,
   requireList,
+  requireNullableInteger,
   requireNullableNumber,
   requireNullableString,
   requireRecord,
@@ -85,11 +86,23 @@ export function parseTokenResponse(value: unknown, context: string): TokenRespon
 export function parseInvitation(value: unknown, context: string): InvitationView {
   const source = requireRecord(value, context);
   expectExactKeys(source, INVITATION_KEYS, context);
+  // `username: null` — не ошибка формы, а признак слота без адресата: сервер
+  // отдаёт `null`, потому что в `lobby_participants` у такой строки `user_id IS
+  // NULL`. Поэтому null обязан быть допустим ровно тогда, когда `open_slot` истина,
+  // и проверка этой пары ложится сюда, а не на конкретный сценарий.
+  const open_slot = requireBoolean(source, 'open_slot', context);
+  const username = requireNullableString(source, 'username', context);
+  if (open_slot !== (username === null)) {
+    throw new Error(
+      `${context}: open_slot=${String(open_slot)} не согласуется с username=${String(username)}`,
+    );
+  }
   return {
-    username: requireString(source, 'username', context),
+    username,
     invite_token: requireString(source, 'invite_token', context),
     token_used: requireBoolean(source, 'token_used', context),
     joined_at: requireNullableString(source, 'joined_at', context),
+    open_slot,
   };
 }
 
@@ -126,6 +139,7 @@ function parseLobbySummaryFields(
     completed_at: requireNullableString(source, 'completed_at', context),
     is_owner: requireBoolean(source, 'is_owner', context),
     has_voted: requireBoolean(source, 'has_voted', context),
+    my_slot: requireNullableInteger(source, 'my_slot', context),
   };
 }
 
@@ -301,7 +315,11 @@ export interface CreateLobbyPayload {
   readonly voting_type: string;
   readonly alternatives: readonly string[];
   readonly experts_required: number;
-  readonly invited_usernames: readonly string[];
+  /** Приглашение по ID — основной путь. */
+  readonly invited_user_ids?: readonly number[];
+  readonly invited_usernames?: readonly string[];
+  /** Ссылки без адресата: слоты, которые займёт любой зарегистрированный. */
+  readonly open_links?: number;
 }
 
 export async function createLobby(
@@ -356,15 +374,25 @@ export async function joinLobby(
   return parseJoinResult(body, context);
 }
 
+/**
+ * Тело приглашения: ID, ники или ссылки без адресата — любую смесь.
+ * Хотя бы одно поле должно быть непустым, иначе сервер отвечает 400.
+ */
+export interface InvitePayload {
+  readonly user_ids?: readonly number[];
+  readonly usernames?: readonly string[];
+  readonly slots?: number;
+}
+
 export async function inviteExperts(
   request: APIRequestContext,
   token: string,
   lobbyId: number,
-  usernames: readonly string[],
+  invitees: InvitePayload,
 ): Promise<InvitationView[]> {
   const context = `POST /api/lobbies/${lobbyId}/invite`;
   const body = expectStatus(
-    await call(request, 'POST', `/lobbies/${lobbyId}/invite`, { token, data: { usernames } }),
+    await call(request, 'POST', `/lobbies/${lobbyId}/invite`, { token, data: invitees }),
     200,
     context,
   );

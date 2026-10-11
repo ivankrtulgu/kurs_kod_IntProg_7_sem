@@ -2,3 +2,9 @@ node_modules
 .omo
 .venv
 __pycache__
+
+# Артефакты ручных browser-прогонов: дампы страниц и скриншоты.
+# Скрипт проверки — e2e/manual-browser-check.mjs, он под git.
+.playwright-mcp/
+step-*.png
+*.log

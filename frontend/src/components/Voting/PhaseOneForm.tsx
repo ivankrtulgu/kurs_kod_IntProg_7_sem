@@ -72,16 +72,16 @@ export function PhaseOneForm({
   return (
     <section className="card stack" aria-labelledby="phase-one-title">
       <div className="card__head stack stack--tight">
-        <span className="caps">этап 1 · оценка</span>
+        <span className="caps">шаг 1 · оценка</span>
         <h2 id="phase-one-title" style={{ fontSize: 'var(--t-lg)' }}>
           Ваша оценка
         </h2>
       </div>
 
       <p className="hint">
-        После отправки оценка будет зашифрована под ключи остальных участников и
-        <strong> изменить её будет уже нельзя</strong> — отозвать зашифрованный конверт
-        невозможно до конца сессии. Проверьте ввод до отправки.
+        Отправьте оценку один раз и
+        <strong> изменить её будет уже нельзя</strong>. Проверьте, всё ли верно,
+        перед отправкой.
       </p>
 
       <DraftInput lobby={lobby} onDraft={onDraft} />
@@ -99,7 +99,7 @@ export function PhaseOneForm({
           onClick={onSubmit}
           disabled={busy || !draft.complete}
         >
-          {busy ? 'Шифруем и отправляем…' : 'Зашифровать и отправить доли'}
+          {busy ? 'Отправляем…' : 'Отправить оценку'}
         </button>
         {!draft.complete ? <span className="hint">заполните все поля</span> : null}
       </div>

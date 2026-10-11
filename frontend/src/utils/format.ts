@@ -40,17 +40,26 @@ export function formatNullable(value: number | null | undefined, digits = 3): st
 }
 
 const VOTING_TYPE_LABELS: Record<VotingType, string> = {
-  ranking: 'Строгое ранжирование',
-  ranking_with_ties: 'Ранжирование с ничьями',
-  scores: 'Балльные оценки',
-  single_choice: 'Единственный выбор',
+  ranking: 'Порядок',
+  ranking_with_ties: 'Порядок с ничьими',
+  scores: 'Оценки по шкале',
+  single_choice: 'Один выбор',
 };
 
+/**
+ * Подписи типов намеренно без терминов.
+ *
+ * Раньше здесь стояло «Применяются сумма, Борда, коэффициент W» и «передаётся
+ * поправка T_k для формулы W». Пользователь выбирает способ голосования, а не
+ * метод агрегации: название метода не помогает ответить на вопрос «как мне
+ * оценивать варианты» и только отталкивает. Математика осталась в документации,
+ * где ей и место.
+ */
 const VOTING_TYPE_HINTS: Record<VotingType, string> = {
-  ranking: 'Каждая альтернатива получает свой ранг 1…n. Применяются сумма, Борда и W.',
-  ranking_with_ties: 'Разрешено считать альтернативы неразличимыми. Дополнительно передаётся поправка T_k для формулы W.',
-  scores: 'Целая оценка в диапазоне заданной шкалы. Больше — лучше.',
-  single_choice: 'Один голос на эксперта. Итог — число голосов за альтернативу.',
+  ranking: 'Расставьте варианты от лучшего к худшему. Место 1 — лучший.',
+  ranking_with_ties: 'То же, но можно отметить несколько вариантов как равнозначные.',
+  scores: 'Поставьте каждому варианту оценку по шкале. Больше — лучше.',
+  single_choice: 'Выберите один вариант. Побеждает набравший больше голосов.',
 };
 
 export function votingTypeLabel(type: VotingType): string {
@@ -89,9 +98,9 @@ export function statusLabel(status: LobbyStatus): string {
 }
 
 const METHOD_LABELS: Record<string, string> = {
-  sum: 'Универсальная сумма',
-  borda: 'Принцип Борда',
-  kendall_w: 'Коэффициент конкордации Кендалла W',
+  sum: 'Сумма оценок',
+  borda: 'Баллы по местам',
+  kendall_w: 'Согласованность (W)',
 };
 
 export function methodLabel(method: string): string {

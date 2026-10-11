@@ -43,13 +43,19 @@ _SAFE_DB_NAME = re.compile(r"\A[a-z0-9_]+\Z")
 #: TRUNCATE on a view ("cannot truncate a view"), so naming it here would break
 #: every database-backed test. The two relay tables that replaced them must be
 #: truncated instead, or ciphertext and A_k rows would leak between tests.
+#: `contacts` belongs here for the same reason: it is a per-account list, so a row
+#: surviving into the next test would read as that test's own address book.
+#: `friend_requests` too -- an un-truncated pending request would make the next test's
+#: "already waiting for an answer" assertion pass for the wrong reason.
 _ALL_TABLES = (
     "lobby_results",
     "slot_aggregates",
     "share_blobs",
     "audit_log",
+    "friend_requests",
     "lobby_participants",
     "lobbies",
+    "contacts",
     "users",
 )
 _TRUNCATE_SQL = f"TRUNCATE {', '.join(_ALL_TABLES)} RESTART IDENTITY CASCADE"

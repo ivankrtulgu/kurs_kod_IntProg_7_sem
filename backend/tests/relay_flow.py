@@ -287,14 +287,15 @@ class RelaySession:
 
     # ---------------------------------------------------------------- фаза 2 -- #
 
-    async def publish_phase_two(
+    async def aggregates_for(
         self, sealed: list[SealedVote]
     ) -> tuple[list[list[int]], list[int | None]]:
-        """Расшифровать свои ящики и опубликовать суммы `A_k`.
+        """Decrypt every inbox and build each slot's ``A_k`` row — without publishing.
 
-        Возвращает `([[A_0], ..., [A_{N-1}]], [A_0^tie, ..., A_{N-1}^tie])` — то
-        самое, что после этого лежит в `slot_aggregates` открытым текстом и
-        является единственными числами об оценках, доступными серверу.
+        Split out from :meth:`publish_phase_two` so a test can control WHEN the rows go
+        out. The completion race is about interleaving: three concurrent publishes each
+        see a different partial set, and the fix is the post-commit re-check. A helper
+        that publishes as it computes cannot express that ordering.
         """
         aggregates: list[list[int]] = []
         tie_aggregates: list[int | None] = []
@@ -342,17 +343,36 @@ class RelaySession:
                 assert kept_tie is not None, "поправка T_k обязана быть сохранена локально"
                 t_aggregate = slot_aggregate(tie_received, kept_tie)
 
-            body: dict[str, object] = {"alt_aggregates": own_row}
-            if t_aggregate is not None:
-                body["t_aggregate"] = t_aggregate
-            published = await self._client.post(
-                f"/lobbies/{self.lobby_id}/publish-aggregate",
-                json=body,
-                headers=self.expert_headers[expert.slot],
-            )
-            assert published.status_code == 200, published.text
             aggregates.append(own_row)
             tie_aggregates.append(t_aggregate)
+        return aggregates, tie_aggregates
+
+    async def publish_aggregate(
+        self, slot: int, alt_aggregates: list[int], t_aggregate: int | None = None
+    ) -> httpx.Response:
+        """Publish one slot's ``A_k`` — the request a real expert's phase 2 makes."""
+        body: dict[str, object] = {"alt_aggregates": alt_aggregates}
+        if t_aggregate is not None:
+            body["t_aggregate"] = t_aggregate
+        return await self._client.post(
+            f"/lobbies/{self.lobby_id}/publish-aggregate",
+            json=body,
+            headers=self.expert_headers[slot],
+        )
+
+    async def publish_phase_two(
+        self, sealed: list[SealedVote]
+    ) -> tuple[list[list[int]], list[int | None]]:
+        """Расшифровать свои ящики и опубликовать суммы `A_k`.
+
+        Возвращает `([[A_0], ..., [A_{N-1}]], [A_0^tie, ..., A_{N-1}^tie])` — то
+        самое, что после этого лежит в `slot_aggregates` открытым текстом и
+        является единственными числами об оценках, доступными серверу.
+        """
+        aggregates, tie_aggregates = await self.aggregates_for(sealed)
+        for expert, row, tie in zip(self.ring, aggregates, tie_aggregates, strict=True):
+            published = await self.publish_aggregate(expert.slot, row, tie)
+            assert published.status_code == 200, published.text
         return aggregates, tie_aggregates
 
     def _peer_key(self, slot: int) -> str:

@@ -23,7 +23,7 @@ export function ResultsTable({ results }: { results: Results }): JSX.Element {
             <th>Место</th>
             <th>Альтернатива</th>
             <th>{results.direction === 'lower_better' ? 'Сумма рангов' : 'Сумма оценок'}</th>
-            {hasBorda ? <th>Баллы Борда</th> : null}
+            {hasBorda ? <th>Баллы</th> : null}
             <th className="wide">Вес в итоге</th>
           </tr>
         </thead>
@@ -82,8 +82,8 @@ export function MethodsPanel({ results }: { results: Results }): JSX.Element {
         Направление «лучше» — <strong>{directionLabel(results.direction)}</strong>. Участников:{' '}
         {pluralNamed(results.participant_count, 'эксперт')}.
         {results.tie_correction_sum !== null && results.tie_correction_sum > 0
-          ? ` Поправка на ничьи Σ T_k = ${formatNumber(results.tie_correction_sum)}.`
-          : ' Ничьих не зафиксировано, поправка T_k = 0.'}
+          ? ' Ничьи повлияли на подсчёт согласованности.'
+          : ' Ничьих не зафиксировано.'}
       </p>
     </div>
   );

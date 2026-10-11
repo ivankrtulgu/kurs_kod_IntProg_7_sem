@@ -23,11 +23,6 @@ import asyncpg
 #: lobby_participants, used to label the concurrent-invite race as a 409.
 SLOT_UNIQUE_CONSTRAINT: Final[str] = "lobby_participants_lobby_id_slot_index_key"
 
-#: SEC1 encodings of a P-256 point: 33 bytes compressed, 65 uncompressed.
-_SEC1_POINT_LENGTHS: Final[frozenset[int]] = frozenset({33, 65})
-#: 0x02 / 0x03 are compressed odd/even x, 0x04 is uncompressed.
-_SEC1_PREFIXES: Final[frozenset[int]] = frozenset({0x02, 0x03, 0x04})
-
 _CALLER_SLOT_SQL = """
 SELECT slot_index, token_used
   FROM lobby_participants
@@ -60,43 +55,71 @@ class PublicKeyError(ValueError):
     """A join-time public key is not a base64 SEC1 point this protocol can use."""
 
 
+#: The wire format is **SPKI DER, base64url, unpadded** -- `frontend/src/smpc/crypto.ts`
+#: (`PUBLIC_KEY_WIRE_FORMAT = 'spki-der/base64url'`), which is what WebCrypto's
+#: `exportKey('spki')` produces and what `importKey('spki', …)` consumes. An SPKI
+#: blob for P-256 is exactly 91 bytes: a DER SEQUENCE holding the algorithm OID and an
+#: uncompressed point.
+#:
+#: This used to expect a bare SEC1 point (33 or 65 bytes) in standard base64, and the
+#: browser rejected every publish with "public_key is not valid base64". Backend tests
+#: missed it because the test client minted its own keys in the backend's own format --
+#: the mismatch was only ever visible through the real client.
+SPKI_P256_BYTES: Final[int] = 91
+#: DER SEQUENCE tag.
+_DER_SEQUENCE_TAG: Final[int] = 0x30
+#: id-ecPublicKey (1.2.840.10045.2.1), DER-encoded -- the tail of it doubles as the
+#: prime256v1 curve OID, so one needle covers "this really is a P-256 key".
+_EC_OID_TAIL: Final[bytes] = bytes((0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07))
+
+
 def normalize_public_key(raw: object) -> str | None:
-    """Validate a join-time ECDH public key and return it, or None if absent.
+    """Validate a join-time ECDH public key, returning it in canonical form.
 
-    An expert's slot peers encrypt to the key published here, so a *wrong* key is
-    not a cosmetic problem: the whole group would encrypt shares to a point the
-    intended owner cannot derive from, and every sum would silently come out
-    short. Refusing at join time -- while the lobby is still open and nothing
-    depends on the key yet -- is the only moment this can be a 400 instead of a
-    failed vote.
+    An expert's slot peers encrypt to the key published here, so a *wrong* key is not a
+    cosmetic problem: the whole group would encrypt shares to a point the intended owner
+    cannot derive from, and every sum would silently come out short. Refusing at join
+    time -- while the lobby is still open and nothing depends on the key yet -- is the
+    only moment this can be a 400 instead of a failed vote.
 
-    Shape only: SEC1 P-256 is 33 bytes compressed or 65 bytes uncompressed, so the
-    decoded length is pinned to those two. The prefix byte is checked for the
-    uncompressed form (0x04) and for the compressed ones (0x02/0x03) purely to
-    catch a client that encoded the wrong point type; no curve arithmetic happens
-    here, and none is needed -- a point off the curve makes ECDH fail loudly in
-    the browser, whereas a wrong *encoding* fails here.
+    Liberal in what it accepts, canonical in what it stores. Both base64 alphabets and
+    either padding are decoded, because the only real client emits base64url while an
+    older or hand-rolled one may emit standard base64; rejecting a valid key over its
+    alphabet would block the whole vote for a cosmetic difference. What is stored back is
+    always base64url without padding, so the value relayed to peers has one spelling.
+
+    Shape only, no curve arithmetic: an SPKI blob for P-256 is 91 bytes beginning with a
+    DER SEQUENCE tag and carrying the algorithm OID. A point off the curve still makes
+    ECDH fail loudly in the browser -- what is caught here is a wrong *encoding*, which
+    is the mistake that would otherwise surface as a silently short sum.
     """
     if raw is None:
         return None
     if not isinstance(raw, str) or not raw.strip():
-        raise PublicKeyError("public_key must be a non-empty base64 string")
+        raise PublicKeyError("public_key must be a non-empty base64url string")
     encoded = raw.strip()
+    # base64url -> standard alphabet, then restore the padding `=`-stripping removed.
+    standard = encoded.replace("-", "+").replace("_", "/")
+    standard += "=" * (-len(standard) % 4)
     try:
-        decoded = base64.b64decode(encoded, validate=True)
+        decoded = base64.b64decode(standard, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise PublicKeyError("public_key is not valid base64") from exc
-    if len(decoded) not in _SEC1_POINT_LENGTHS:
+        raise PublicKeyError("public_key is not valid base64url") from exc
+    if len(decoded) != SPKI_P256_BYTES:
         raise PublicKeyError(
-            "public_key must decode to 33 bytes (compressed) or 65 bytes "
-            f"(uncompressed) for P-256, got {len(decoded)}"
+            "public_key must be a 91-byte SPKI DER P-256 key (base64url), got "
+            f"{len(decoded)} bytes"
         )
-    if decoded[0] not in _SEC1_PREFIXES:
+    if decoded[0] != _DER_SEQUENCE_TAG:
         raise PublicKeyError(
-            f"public_key starts with 0x{decoded[0]:02x}, which is not a valid "
-            "SEC1 P-256 point prefix (0x02, 0x03 or 0x04)"
+            f"public_key must start with a DER SEQUENCE tag (0x30), got 0x{decoded[0]:02x}"
         )
-    return encoded
+    if _EC_OID_TAIL not in decoded:
+        raise PublicKeyError(
+            "public_key does not look like an ECDH key: the P-256 algorithm OID is absent"
+        )
+    # Canonical spelling on the wire: base64url, no padding. See the module docstring.
+    return base64.urlsafe_b64encode(decoded).decode("ascii").rstrip("=")
 
 
 class NoSlotAssigned(ValueError):

@@ -54,7 +54,9 @@ SELECT l.id, l.owner_id, l.title, l.description, l.voting_type, l.alternatives,
        (SELECT COUNT(DISTINCT s.user_id) FROM voting_shares s
          WHERE s.lobby_id = l.id) AS submitted_count,
        EXISTS (SELECT 1 FROM voting_shares s
-                WHERE s.lobby_id = l.id AND s.user_id = $2) AS has_voted
+                WHERE s.lobby_id = l.id AND s.user_id = $2) AS has_voted,
+       (SELECT p.slot_index FROM lobby_participants p
+         WHERE p.lobby_id = l.id AND p.user_id = $2) AS my_slot
   FROM lobbies l
  WHERE l.id = $1
 """

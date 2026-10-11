@@ -226,6 +226,18 @@ h2 { font-size: var(--t-xl); }
 h3 { font-size: var(--t-lg); }
 h4 { font-size: var(--t-md); }
 
+/* Заголовок группы внутри страницы (например «Созданные мной» / «Участвую»).
+   Группировка нужна, чтобы человек различал свои сессии и те, куда его пригласили,
+   но это не новый уровень структуры: h2 уже занят заголовком страницы, поэтому
+   размер ниже заголовка страницы и тот же дисплейный шрифт, что у h1..h4. */
+.section-title {
+  font-family: var(--font-display);
+  font-size: var(--t-lg);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+
 a {
   color: var(--indigo);
   text-decoration-color: color-mix(in srgb, var(--indigo) 35%, transparent);
@@ -834,12 +846,23 @@ kbd,
 }
 
 .user-chip__name {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
   font-size: var(--t-sm);
   font-weight: 600;
   white-space: nowrap;
-  max-width: 11rem;
+  max-width: 13rem;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ID в шапке: пользователь называет его другим, чтобы его пригласили. */
+.user-chip__id {
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  font-weight: 500;
+  color: var(--ink-3);
 }
 
 /* Страница */

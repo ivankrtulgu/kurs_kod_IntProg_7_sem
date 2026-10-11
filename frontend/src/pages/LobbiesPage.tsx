@@ -33,6 +33,9 @@ export function LobbiesPage(): JSX.Element {
     );
   }
 
+  const owned = lobbies.filter((lobby) => lobby.is_owner);
+  const joined = lobbies.filter((lobby) => !lobby.is_owner);
+
   return (
     <div className="stack">
       <header className="page-head">
@@ -40,7 +43,7 @@ export function LobbiesPage(): JSX.Element {
           <p className="page-head__eyebrow">ваши сессии</p>
           <h1>Мои лобби</h1>
           <p className="lede" style={{ marginTop: 'var(--s-2)' }}>
-            Здесь собраны сессии, где вы владелец или приглашённый эксперт.
+            Разделено на те, где вы владелец, и те, куда вас пригласили.
           </p>
         </div>
         <Link to="/lobbies/new" className="btn btn--primary">
@@ -65,8 +68,31 @@ export function LobbiesPage(): JSX.Element {
             </button>
           </div>
         </div>
+      ) : lobbies.length === 0 ? (
+        <div className="empty">
+          <p style={{ fontFamily: 'var(--font-display)', fontSize: 'var(--t-md)' }}>
+            Пока нет ни одного лобби
+          </p>
+          <p className="small" style={{ marginTop: 'var(--s-2)' }}>
+            Создайте сессию и пригласите экспертов по одноразовым токенам — либо откройте
+            присланную вам ссылку-приглашение.
+          </p>
+        </div>
       ) : (
-        <LobbyList lobbies={lobbies} />
+        <>
+          {/*
+            Группы не пересекаются: лобби, где вы владелец, попадает только в первую.
+            Пересечение возможно только по другой оси — вы владелец И участник своего
+            же голосования, — и оно показано бейджем на карточке, а не второй копией
+            списка: две копии одного лобби выглядели бы как два разных голосования.
+          */}
+          <LobbyList
+            lobbies={owned}
+            title="Созданные мной"
+            hint={owned.some((lobby) => lobby.my_slot !== null) ? 'Вы участник собственного голосования — это разрешено.' : null}
+          />
+          <LobbyList lobbies={joined} title="Участвую" />
+        </>
       )}
     </div>
   );

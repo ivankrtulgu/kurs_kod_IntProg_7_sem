@@ -159,8 +159,16 @@ export async function prepareScenario(request: APIRequestContext): Promise<Scena
     invited_usernames: invitedUsernames,
   });
 
+  // `username: null` у слота без адресата, и подставлять его в ключ нельзя —
+  // таких слотов в сценарии нет (приглашаем по никам), но тип ответа это допускает,
+  // и молчаливый пропуск здесь скрыл бы реальную ошибку сервера.
   const tokensByUsername: Record<string, string> = {};
   for (const invitation of lobby.invitations) {
+    if (invitation.username === null) {
+      throw new Error(
+        `Лобби ${lobby.id}: в сценарии не ожидался слот без адресата (open_slot=${String(invitation.open_slot)})`,
+      );
+    }
     tokensByUsername[invitation.username] = invitation.invite_token;
   }
 
