@@ -41,6 +41,8 @@ EXPECTED_LIST_KEYS = frozenset(
         "is_owner",
         "has_voted",
         "my_slot",
+        "invite_token",
+        "joined",
     }
 )
 
@@ -151,3 +153,72 @@ async def test_the_list_marks_the_caller_s_own_lobbies(client: httpx.AsyncClient
     assert bob_view["is_owner"] is False
     assert bob_view["my_slot"] is not None
     assert owner_id != bob_id
+
+
+async def test_an_invited_expert_can_see_the_lobby_before_joining(
+    client: httpx.AsyncClient,
+) -> None:
+    """Приглашение обязано быть видно ДО входа — иначе его некуда открыть.
+
+    Найдено ручным прогоном: приглашённый по нику не видел лобби вообще
+    (в выборке стояло `AND p.token_used`), а прямой заход на `/lobbies/{id}`
+    отвечал `403 only the lobby owner or a joined participant may view it`.
+    Вместе это означало, что приглашение по нику или ID не работало ни для кого:
+    токен можно было узнать только у владельца вручную.
+
+    Здесь закреплено всё нужное для кнопки «Присоединиться»: лобби есть в
+    списке, токен выдан именно приглашённому, `joined` ещё `false`, а после
+    активации токен исчезает и карточка переезжает в «Участвую».
+    """
+    owner_headers, _ = await account(client, OWNER)
+    bob_headers, bob_id = await account(client, BOB)
+    await account(client, CAROL)
+
+    detail = await lobby(client, owner_headers, [BOB, CAROL])
+    lobby_id = int(detail["id"])
+    bob_token = next(
+        str(item["invite_token"])
+        for item in detail["invitations"]
+        if item["username"] == BOB
+    )
+
+    listed = (await client.get("/lobbies", headers=bob_headers)).json()
+    assert len(listed) == 1, "приглашённый должен видеть лобби до входа"
+    mine = listed[0]
+    assert mine["id"] == lobby_id
+    assert mine["is_owner"] is False
+    assert mine["joined"] is False, "приглашение ещё не принято"
+    assert mine["invite_token"] == bob_token, "приглашённый должен получить свой токен"
+
+    # Чужой токен не утекает: у второго эксперта — другой.
+    carol_headers, _ = await account(client, CAROL)
+    carol_view = (await client.get("/lobbies", headers=carol_headers)).json()[0]
+    assert carol_view["invite_token"] != bob_token
+    assert bob_id != 0
+
+    # Прямой заход на страницу лобби до входа по-прежнему запрещён: сначала
+    # приглашение надо принять. Регрессия именно на это и была.
+    refused = await client.get(f"/lobbies/{lobby_id}", headers=bob_headers)
+    assert refused.status_code == 403, refused.text
+
+    accepted = await client.post(
+        f"/lobbies/{lobby_id}/join", params={"token": bob_token}, headers=bob_headers
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    after = (await client.get("/lobbies", headers=bob_headers)).json()[0]
+    assert after["joined"] is True
+    assert after["invite_token"] is None, "погашенный токен больше не выдаётся"
+
+
+async def test_an_uninvited_user_sees_nothing_of_that_lobby(
+    client: httpx.AsyncClient,
+) -> None:
+    """Чужое лобби в списке не светится — «Приглашения» не превращаются в обход."""
+    owner_headers, _ = await account(client, OWNER)
+    await account(client, BOB)
+    stranger_headers, _ = await account(client, CAROL)
+
+    await lobby(client, owner_headers, [BOB])
+    listed = (await client.get("/lobbies", headers=stranger_headers)).json()
+    assert listed == [], "посторонний не должен видеть чужие лобби"

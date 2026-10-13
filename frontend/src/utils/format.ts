@@ -125,6 +125,7 @@ const PLURALS: ReadonlyArray<readonly [string, string, string]> = [
   ['эксперт', 'эксперта', 'экспертов'],
   ['доля', 'доли', 'долей'],
   ['запись', 'записи', 'записей'],
+  ['вариант', 'варианта', 'вариантов'],
 ];
 
 export function plural(count: number, forms: readonly [string, string, string]): string {
@@ -136,7 +137,10 @@ export function plural(count: number, forms: readonly [string, string, string]):
   return forms[2];
 }
 
-export function pluralNamed(count: number, noun: 'альтернатива' | 'эксперт' | 'доля' | 'запись'): string {
+export function pluralNamed(
+  count: number,
+  noun: 'альтернатива' | 'эксперт' | 'доля' | 'запись' | 'вариант',
+): string {
   const forms = PLURALS.find((entry) => entry[0] === noun);
   return forms === undefined ? '' : `${count} ${plural(count, forms)}`;
 }

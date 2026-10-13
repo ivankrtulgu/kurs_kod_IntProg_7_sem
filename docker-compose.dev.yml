@@ -1,0 +1,26 @@
+# Dev overlay. Optional, NOT part of the demo entrypoint.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+#
+# Зачем он нужен. Образ backend печёт `COPY app/ ./app/`, поэтому правка Python
+# видна только после пересборки образа. Пересборка, в свою очередь, требует сети
+# до deb.debian.org: базовый тег `python:3.11-slim` уехал с bookworm на trixie,
+# слой с `apt-get install build-essential cargo …` больше не попадает в кэш и
+# падает с `Could not resolve 'deb.debian.org'`. На машине без доступа к Debian
+# репозиторию это делает пересборку невозможной, а без неё — невозможно увидеть
+# собственную правку в браузере.
+#
+# Решение — монтировать app/ и migrations/ ЖИВЫМИ, ровно как это уже сделано в
+# docker-compose.test.yml. Контейнер читает файлы с хоста, `uvicorn` запускается
+# без `--reload` (это демо, а не сервер разработки), а перезапуск контейнера
+# подхватывает изменения за секунду вместо многоминутной сборки.
+#
+# Что это НЕ меняет: состав образа, зависимости, пользователь appuser, healthcheck
+# и содержимое миграций — всё то же. Меняется только источник файлов внутри
+# контейнера. Поэтому demо-команда `docker compose up` из README остаётся
+# ровно такой же и по-прежнему работает из коробки.
+services:
+  backend:
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/migrations:/app/migrations

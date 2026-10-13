@@ -56,7 +56,14 @@ SELECT l.id, l.owner_id, l.title, l.description, l.voting_type, l.alternatives,
        EXISTS (SELECT 1 FROM voting_shares s
                 WHERE s.lobby_id = l.id AND s.user_id = $2) AS has_voted,
        (SELECT p.slot_index FROM lobby_participants p
-         WHERE p.lobby_id = l.id AND p.user_id = $2) AS my_slot
+         WHERE p.lobby_id = l.id AND p.user_id = $2) AS my_slot,
+       -- Те же два поля, что и в `_LIST_SQL`: список и детали собираются в один
+       -- `_summary`, поэтому набор колонок обязан совпадать, иначе деталь падает
+       -- с `KeyError` на отсутствующем ключе.
+       (SELECT p.invite_token FROM lobby_participants p
+         WHERE p.lobby_id = l.id AND p.user_id = $2 AND NOT p.token_used) AS my_invite_token,
+       EXISTS (SELECT 1 FROM lobby_participants p
+                WHERE p.lobby_id = l.id AND p.user_id = $2 AND p.token_used) AS my_joined
   FROM lobbies l
  WHERE l.id = $1
 """

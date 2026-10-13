@@ -6,7 +6,7 @@ import type {
   LobbyDetail,
   LobbySummary,
 } from '../types';
-import { apiRequest } from './client';
+import { apiNoContent, apiRequest } from './client';
 
 /** §5.2 `GET /lobbies` → лобби, где пользователь owner или участник. */
 export function listLobbies(): Promise<LobbySummary[]> {
@@ -31,4 +31,25 @@ export function inviteExperts(lobbyId: number, request: InviteRequest): Promise<
 /** §5.2 `POST /lobbies/{id}/join?token=` → 200 JoinResponse. */
 export function joinLobby(lobbyId: number, token: string): Promise<JoinResponse> {
   return apiRequest<JoinResponse>(`/lobbies/${lobbyId}/join`, { method: 'POST', query: { token } });
+}
+
+/**
+ * Принять приглашение, адресованное текущему аккаунту.
+ *
+ * Токен не передаётся: сервер находит приглашение сам. Так кнопка «Присоединиться»
+ * не может развалиться из-за потерянной ссылки, а токен при этом остаётся
+ * одноразовым и не покидает сервер без необходимости.
+ */
+export function acceptInvitation(lobbyId: number): Promise<JoinResponse> {
+  return apiRequest<JoinResponse>(`/lobbies/${lobbyId}/accept-invitation`, { method: 'POST' });
+}
+
+/** Отклонить приглашение → 204. Приглашение исчезает из списка. */
+export function declineInvitation(lobbyId: number): Promise<true> {
+  return apiNoContent(`/lobbies/${lobbyId}/invitation`, { method: 'DELETE' });
+}
+
+/** Удалить лобби → 204. Только владелец. */
+export function deleteLobby(lobbyId: number): Promise<true> {
+  return apiNoContent(`/lobbies/${lobbyId}`, { method: 'DELETE' });
 }

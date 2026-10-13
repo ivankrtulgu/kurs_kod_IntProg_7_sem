@@ -14,7 +14,15 @@ export function LoginForm(): JSX.Element {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
 
-  const from = (location.state as { from?: string } | null)?.from ?? '/lobbies';
+  // Вернуться на страницу, с которой вышли на форму входа, — только если это
+  // вообще не страница лобби. Ссылка вида `/lobbies/7` могла остаться в истории
+  // от попытки открыть чужое или ещё не принятое приглашение: после входа
+  // `RequireAuth` возвращал ровно туда, и человек сразу получал отказ
+  // «только владелец или участник», ничего не понимая. Приглашение лежит в
+  // списке, поэтому возвращаем в список.
+  const requested = (location.state as { from?: string } | null)?.from;
+  const from =
+    requested === undefined || /^\/lobbies\/[^/]+/.test(requested) ? '/lobbies' : requested;
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();

@@ -1,9 +1,12 @@
-import { useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 
+import { acceptInvitation, declineInvitation } from '../api/lobbies';
+import { describeError } from '../api/client';
 import { LobbyList } from '../components/Lobby/LobbyList';
 import { useAuthStore } from '../store/auth';
 import { useLobbiesStore } from '../store/lobbies';
+import { pluralNamed } from '../utils/format';
 
 export function LobbiesPage(): JSX.Element {
   const token = useAuthStore((state) => state.token);
@@ -11,10 +14,46 @@ export function LobbiesPage(): JSX.Element {
   const loading = useLobbiesStore((state) => state.listLoading);
   const error = useLobbiesStore((state) => state.listError);
   const fetchLobbies = useLobbiesStore((state) => state.fetchLobbies);
+  const navigate = useNavigate();
+  // `busyId` держит ровно одну карточку заблокированной: без него два быстрых
+  // клика по «Присоединиться» слали два запроса и второй падал с 409.
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [inviteError, setInviteError] = useState<number | null>(null);
+  const [inviteErrorText, setInviteErrorText] = useState('');
 
   useEffect(() => {
     if (token !== null) void fetchLobbies();
   }, [token, fetchLobbies]);
+
+  /** Принять приглашение и сразу открыть страницу голосования. */
+  async function accept(lobbyId: number): Promise<void> {
+    setBusyId(lobbyId);
+    setInviteError(null);
+    try {
+      await acceptInvitation(lobbyId);
+      await fetchLobbies();
+      navigate(`/lobbies/${lobbyId}/vote`);
+    } catch (caught) {
+      setInviteError(lobbyId);
+      setInviteErrorText(describeError(caught));
+      setBusyId(null);
+    }
+  }
+
+  /** Отказаться: приглашение исчезает, ничего принято не будет. */
+  async function decline(lobbyId: number): Promise<void> {
+    setBusyId(lobbyId);
+    setInviteError(null);
+    try {
+      await declineInvitation(lobbyId);
+      await fetchLobbies();
+      setBusyId(null);
+    } catch (caught) {
+      setInviteError(lobbyId);
+      setInviteErrorText(describeError(caught));
+      setBusyId(null);
+    }
+  }
 
   if (token === null) {
     return (
@@ -34,7 +73,15 @@ export function LobbiesPage(): JSX.Element {
   }
 
   const owned = lobbies.filter((lobby) => lobby.is_owner);
-  const joined = lobbies.filter((lobby) => !lobby.is_owner);
+  // Приглашение, ещё не принятое: токен есть, значит ссылку можно открыть самому.
+  // Раньше такие лобби не попадали в ответ вообще, и приглашённый видел пустой
+  // список, а при попытке открыть лобби — отказ «только владелец или участник».
+  const pending = lobbies.filter(
+    (lobby) => !lobby.is_owner && !lobby.joined && lobby.invite_token !== null,
+  );
+  const joined = lobbies.filter(
+    (lobby) => !lobby.is_owner && !pending.includes(lobby),
+  );
 
   return (
     <div className="stack">
@@ -74,8 +121,8 @@ export function LobbiesPage(): JSX.Element {
             Пока нет ни одного лобби
           </p>
           <p className="small" style={{ marginTop: 'var(--s-2)' }}>
-            Создайте сессию и пригласите экспертов по ссылкам — либо откройте
-            присланную вам ссылку-приглашение.
+            Создайте сессию и пригласите экспертов по ссылкам. Если вас пригласили —
+            приглашение появится здесь, под кнопкой «Присоединиться».
           </p>
         </div>
       ) : (
@@ -86,6 +133,54 @@ export function LobbiesPage(): JSX.Element {
             же голосования, — и оно показано бейджем на карточке, а не второй копией
             списка: две копии одного лобби выглядели бы как два разных голосования.
           */}
+          {pending.length > 0 ? (
+            <section className="stack">
+              <h2 className="section-title">Приглашения</h2>
+              <p className="hint">
+                Вас пригласили оценить варианты. Нажмите «Присоединиться», чтобы
+                начать голосование, или «Отказаться» — тогда приглашение исчезнет.
+              </p>
+              <div className="lobby-grid">
+                {pending.map((lobby) => (
+                  <article key={lobby.id} className="lobby-card">
+                    <div className="lobby-card__head">
+                      <h3 className="lobby-card__title">{lobby.title}</h3>
+                      <span className="badge badge--indigo">приглашение</span>
+                    </div>
+                    {lobby.description ? <p className="small">{lobby.description}</p> : null}
+                    <p className="hint">
+                      {lobby.alternatives_count}{' '}
+                      {pluralNamed(lobby.alternatives_count, 'вариант')} · нужно{' '}
+                      {lobby.experts_required} экспертов
+                    </p>
+                    {inviteError === lobby.id ? (
+                      <p className="note note--danger" role="alert">
+                        Не получилось: {inviteErrorText}
+                      </p>
+                    ) : null}
+                    <div className="lobby-card__foot btn-row">
+                      <button
+                        type="button"
+                        className="btn btn--primary btn--sm"
+                        disabled={busyId === lobby.id}
+                        onClick={() => void accept(lobby.id)}
+                      >
+                        {busyId === lobby.id ? 'Подключаем…' : 'Присоединиться'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        disabled={busyId === lobby.id}
+                        onClick={() => void decline(lobby.id)}
+                      >
+                        Отказаться
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          ) : null}
           <LobbyList
             lobbies={owned}
             title="Созданные мной"

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.auth.deps import (
     CurrentUser,
@@ -59,11 +59,18 @@ SELECT l.id, l.owner_id, l.title, l.description, l.voting_type, l.status, l.expe
        -- голосования отказывала владельцу безусловно, и отличить «владелец, который
        -- пригласил себя» от «владельца, которого не пригласили» было нечем.
        (SELECT p.slot_index FROM lobby_participants p
-         WHERE p.lobby_id = l.id AND p.user_id = $1) AS my_slot
+         WHERE p.lobby_id = l.id AND p.user_id = $1) AS my_slot,
+       -- Приглашение, ещё не принятое. Именно его не хватало: строка выше есть
+       -- уже и у принятого, и у непринятого приглашения, а `token_used` в условии
+       -- выборки отсекал непринятых, и приглашённый видел пустой список.
+       (SELECT p.invite_token FROM lobby_participants p
+         WHERE p.lobby_id = l.id AND p.user_id = $1 AND NOT p.token_used) AS my_invite_token,
+       EXISTS (SELECT 1 FROM lobby_participants p
+                WHERE p.lobby_id = l.id AND p.user_id = $1 AND p.token_used) AS my_joined
   FROM lobbies l
  WHERE l.owner_id = $1
     OR EXISTS (SELECT 1 FROM lobby_participants p
-                WHERE p.lobby_id = l.id AND p.user_id = $1 AND p.token_used)
+                WHERE p.lobby_id = l.id AND p.user_id = $1)
  ORDER BY l.created_at DESC, l.id DESC
 """
 #: LEFT JOIN, а не JOIN: у универсального слота `user_id IS NULL`, и INNER JOIN
@@ -139,6 +146,14 @@ def _summary(lobby: asyncpg.Record, user_id: int) -> LobbySummary:
         is_owner=lobby["owner_id"] == user_id,
         has_voted=bool(lobby["has_voted"]),
         my_slot=None if lobby["my_slot"] is None else int(lobby["my_slot"]),
+        # Токен отдаётся ТОЛЬКО приглашённому владельцем по имени или ID и только
+        # пока он не активирован: без него приглашение некуда открыть — ссылку
+        # пришлось бы добывать у владельца вручную, и приглашение по нику было
+        # фактически нерабочим. Выборка ограничена `user_id = <сам caller>`, так
+        # что чужие токены в ответе невозможны, а `NOT p.token_used` не даёт
+        # повторно выдать уже погашенный.
+        invite_token=lobby["my_invite_token"],
+        joined=bool(lobby["my_joined"]),
     )
 
 
@@ -436,3 +451,116 @@ async def join_lobby(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="lobby not found")
     await manager.broadcast(lobby_id, lobby_state_event(counts))
     return JoinResult(lobby_id=lobby_id, user_id=user.id)
+
+
+_PENDING_INVITE_SQL = """
+SELECT p.id, p.invite_token, p.slot_index
+  FROM lobby_participants p
+ WHERE p.lobby_id = $1 AND p.user_id = $2 AND NOT p.token_used
+"""
+
+
+async def _require_pending_invite(lobby_id: int, user_id: int) -> asyncpg.Record:
+    """Строка непринятого приглашения самого вызывающего.
+
+    Отдельная проверка вместо `require_lobby_viewer`: принять или отклонить
+    приглашение должен иметь право ровно тот, кого пригласили, а вход в лобби
+    ему по определению ещё закрыт.
+    """
+    row = await get_pool().fetchrow(_PENDING_INVITE_SQL, lobby_id, user_id)
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no pending invitation for this account",
+        )
+    return row
+
+
+@router.post("/{lobby_id}/accept-invitation", response_model=JoinResult)
+async def accept_invitation(
+    lobby_id: int,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> JoinResult:
+    """Принять приглашение, адресованное текущему аккаунту.
+
+    Токен вызывающему не нужен и не передаётся: сервер находит строку приглашения
+    сам. Одноразовость сохраняется — строка помечается `token_used`, и повторный
+    вызов отдаёт `409`.
+    """
+    participant = await _require_pending_invite(lobby_id, user.id)
+    async with get_pool().acquire() as conn, conn.transaction():
+        await conn.execute(
+            "UPDATE lobby_participants SET token_used = TRUE, joined_at = NOW()"
+            " WHERE id = $1",
+            participant["id"],
+        )
+        await conn.execute(
+            "INSERT INTO audit_log (user_id, lobby_id, action) VALUES ($1, $2, 'join')",
+            user.id,
+            lobby_id,
+        )
+        counts = await load_counts(conn, lobby_id)
+    if counts is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="lobby not found")
+    await manager.broadcast(lobby_id, lobby_state_event(counts))
+    return JoinResult(lobby_id=lobby_id, user_id=user.id)
+
+
+@router.delete("/{lobby_id}/invitation", status_code=status.HTTP_204_NO_CONTENT)
+async def decline_invitation(
+    lobby_id: int,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> Response:
+    """Отклонить приглашение.
+
+    Строка приглашения удаляется целиком: она не давала доступа и не занимала
+    место участника, поэтому хранить её после явного отказа незачем. Если позже
+    владелец пришлёт приглашение снова, это будет новая строка и новый токен.
+    """
+    participant = await _require_pending_invite(lobby_id, user.id)
+    async with get_pool().acquire() as conn, conn.transaction():
+        await conn.execute(
+            "DELETE FROM lobby_participants WHERE id = $1", participant["id"]
+        )
+        await conn.execute(
+            "INSERT INTO audit_log (user_id, lobby_id, action)"
+            " VALUES ($1, $2, 'decline_invitation')",
+            user.id,
+            lobby_id,
+        )
+        counts = await load_counts(conn, lobby_id)
+    if counts is not None:
+        await manager.broadcast(lobby_id, lobby_state_event(counts))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/{lobby_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_lobby(
+    lobby_id: int,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> Response:
+    """Удалить лобби. Только владелец.
+
+    Завершённое лобби удаляется наравне с активным: иначе у владельца нет
+    возможности убрать старое голосование, а данные всё равно бесполезны.
+    """
+    pool = get_pool()
+    owner_id = await pool.fetchval("SELECT owner_id FROM lobbies WHERE id = $1", lobby_id)
+    if owner_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="lobby not found")
+    if int(owner_id) != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="only the lobby owner may delete it",
+        )
+    # Порядок важен: сначала строки, ссылающиеся на лобби, затем само лобби.
+    # Универсальные слоты удаляются вместе с остальными — иначе висяли бы строки
+    # уже несуществующего голосования.
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("DELETE FROM lobby_results WHERE lobby_id = $1", lobby_id)
+        await conn.execute("DELETE FROM slot_aggregates WHERE lobby_id = $1", lobby_id)
+        await conn.execute("DELETE FROM share_blobs WHERE lobby_id = $1", lobby_id)
+        await conn.execute("DELETE FROM lobby_participants WHERE lobby_id = $1", lobby_id)
+        await conn.execute("DELETE FROM audit_log WHERE lobby_id = $1", lobby_id)
+        await conn.execute("DELETE FROM lobbies WHERE id = $1", lobby_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

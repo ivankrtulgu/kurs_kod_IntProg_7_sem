@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
+import { deleteLobby } from '../../api/lobbies';
 import type { LobbyDetail } from '../../types';
 import {
   directionLabel,
@@ -11,6 +13,74 @@ import {
   votingTypeLabel,
 } from '../../utils/format';
 import { InvitationList } from './InvitationList';
+
+/**
+ * Удаление лобби владельцем.
+ *
+ * Отдельный компонент, а не кнопка в `LobbyDetails`, потому что удаление
+ * необратимо и требует подтверждения: одного клика по «Удалить» на странице,
+ * где рядом «Голосовать» и «Итоги», было бы слишком легко задеть не то.
+ */
+function DeleteLobbyButton({ lobbyId, title }: { lobbyId: number; title: string }): JSX.Element {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const navigate = useNavigate();
+
+  if (asking) {
+    return (
+      <span className="stack stack--tight">
+        <span className="note note--danger" role="alert">
+          Удалить «{title}»? Отменить будет нельзя.
+        </span>
+        <span className="btn-row">
+          <button
+            type="button"
+            className="btn btn--danger btn--sm"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              void deleteLobby(lobbyId)
+                .then(() => navigate('/lobbies', { replace: true }))
+                .catch((caught: unknown) => {
+                  setBusy(false);
+                  setAsking(false);
+                  setError(caught instanceof Error ? caught.message : String(caught));
+                });
+            }}
+          >
+            {busy ? 'Удаляем…' : 'Да, удалить'}
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            disabled={busy}
+            onClick={() => setAsking(false)}
+          >
+            Оставить
+          </button>
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <span className="stack stack--tight">
+      <button
+        type="button"
+        className="btn btn--ghost btn--sm"
+        onClick={() => setAsking(true)}
+      >
+        Удалить лобби
+      </button>
+      {error !== null ? (
+        <span className="note note--danger" role="alert">
+          Не получилось удалить: {error}
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
 export function LobbyDetails({ lobby }: { lobby: LobbyDetail }): JSX.Element {
   const navigate = useNavigate();
@@ -61,6 +131,7 @@ export function LobbyDetails({ lobby }: { lobby: LobbyDetail }): JSX.Element {
               Итоги голосования
             </button>
           ) : null}
+          {isOwner ? <DeleteLobbyButton lobbyId={lobby.id} title={lobby.title} /> : null}
         </div>
       </header>
 
