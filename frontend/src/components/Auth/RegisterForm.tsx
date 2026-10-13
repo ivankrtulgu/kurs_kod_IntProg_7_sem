@@ -20,7 +20,12 @@ export function RegisterForm(): JSX.Element {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
 
-  const from = (location.state as { from?: string } | null)?.from ?? '/lobbies';
+  // После регистрации всегда попадаем в список лобби, даже если до этого
+  // пробовали открыть конкретное лобби: у новичка нет ни доступа, ни принятого
+  // приглашения, и возврат на `/lobbies/{id}` вёл бы на страницу с отказом.
+  const requested = (location.state as { from?: string } | null)?.from;
+  const from =
+    requested === undefined || /^\/lobbies\/[^/]+/.test(requested) ? '/lobbies' : requested;
 
   const usernameLength = username.trim().length;
   const usernameOk = usernameLength >= USERNAME_MIN && usernameLength <= USERNAME_MAX;

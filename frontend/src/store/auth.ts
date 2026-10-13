@@ -3,6 +3,8 @@ import { persist } from 'zustand/middleware';
 
 import { login as loginRequest, me, register as registerRequest } from '../api/auth';
 import { describeError, setTokenProvider, setUnauthorizedHandler } from '../api/client';
+import { useExpertSession } from './expertSession';
+import { useLobbiesStore } from './lobbies';
 import type { AuthUser } from '../types';
 
 const USERNAME_MIN = 3;
@@ -123,4 +125,30 @@ export const useAuthStore = create<AuthState>()(
 setTokenProvider(() => useAuthStore.getState().token);
 setUnauthorizedHandler(() => {
   if (useAuthStore.getState().token !== null) clearSession();
+});
+
+/**
+ * Смена личности обнуляет всё, что принадлежало прошлому аккаунту.
+ *
+ * Подписка, а не правка в `logout`: сменить аккаунт можно и повторным входом
+ * (без выхода), и восстановлением сессии из localStorage, и отзывом токена на
+ * сервере. Единственная точка, через которую проходит ЛЮБАя смена, — сам факт
+ * изменения `user.id`, поэтому ловим именно его.
+ *
+ * Без этого наблюдался баг: войти под вторым аккаунтом в том же браузере и
+ * открыть лобби, где уже был первый, — показывался экран «ключ потерян».
+ * Причина в том, что `expertSession` живёт в памяти модуля: приватный ключ
+ * ПЕРВОГО аккаунта оставался там и выдавался второму как «свой».
+ */
+let lastUserId: number | null = useAuthStore.getState().user?.id ?? null;
+useAuthStore.subscribe((state) => {
+  const nextUserId = state.user?.id ?? null;
+  if (nextUserId === lastUserId) return;
+  lastUserId = nextUserId;
+  useExpertSession.getState().clearAll();
+  // Список лобби тоже чужая: показывать его новому человеку до перезагрузки
+  // нельзя, иначе новый аккаунт увидит лобби предыдущего. Стирается именно
+  // список, а не всё состояние: `reset()` обнулил бы `currentLoading` и оставил
+  // страницу голосования навсегда на скелетоне.
+  useLobbiesStore.getState().clearList();
 });

@@ -68,6 +68,19 @@ export interface ExpertSessionState {
   markPublished(lobbyId: number): void;
   peekPublished(lobbyId: number): boolean;
   forget(lobbyId: number): void;
+  /**
+   * Стереть ВСЁ разом — обязательно при смене аккаунта.
+   *
+   * Состояние живёт в замыкании модуля и переживает logout, потому что страница
+   * не перезагружается. Из-за этого ключ первого аккаунта оставался в памяти и
+   * подставлялся второму: `ensureKey` отдавал его как «свой», сервер видел на
+   * слоте чужой открытый ключ и отвечал отказом, а человек получал экран «ключ
+   * потерян» вместо обычного голосования.
+   *
+   * Это не только неудобство: приватный ключ одного аккаунта оказывался в
+   * контексте сессии другого. Смена личности обязана обнулять и его.
+   */
+  clearAll(): void;
 }
 
 /** Слот не может быть вне диапазона, но лобби могло закрыться между экранами. */
@@ -137,6 +150,10 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
   peekPublished(lobbyId) {
     assertLobbyId(lobbyId);
     return get().published[lobbyId] === true;
+  },
+
+  clearAll() {
+    set({ keys: {}, sealed: {}, published: {}, generating: {} });
   },
 
   forget(lobbyId) {

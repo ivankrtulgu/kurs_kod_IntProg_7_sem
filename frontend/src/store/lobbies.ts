@@ -22,6 +22,19 @@ export interface LobbiesState {
   fetchLobbies(): Promise<void>;
   fetchLobby(lobbyId: number): Promise<void>;
   setCurrent(lobby: LobbyDetail | null): void;
+  /**
+   * Стереть список лобби при смене аккаунта.
+   *
+   * Отдельный метод, а не общий `reset()`, потому что `reset()` обнуляет ещё и
+   * `currentLoading`. Он звонится из подписки на смену пользователя, то есть
+   * может сработать уже после того, как страница голосования начала грузить
+   * лобби: флаг становился `false` при `current === null`, и страница навсегда
+   * оставалась на скелетоне, не доходя ни до формы, ни до отказа.
+   *
+   * Здесь трогается ТОЛЬКО список — он всё равно перезапрашивается при монтировании
+   * страницы лобби.
+   */
+  clearList(): void;
   reset(): void;
 }
 
@@ -61,6 +74,10 @@ export const useLobbiesStore = create<LobbiesState>()((set) => ({
 
   setCurrent(lobby) {
     set({ current: lobby, currentLoading: false, accessError: null });
+  },
+
+  clearList() {
+    set({ lobbies: [], listLoading: false, listError: null });
   },
 
   reset() {
