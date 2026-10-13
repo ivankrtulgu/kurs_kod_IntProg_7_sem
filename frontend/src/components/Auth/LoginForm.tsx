@@ -1,11 +1,10 @@
 import { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 import { useAuthStore } from '../../store/auth';
 
 export function LoginForm(): JSX.Element {
   const navigate = useNavigate();
-  const location = useLocation();
   const login = useAuthStore((state) => state.login);
   const pending = useAuthStore((state) => state.pending);
   const error = useAuthStore((state) => state.error);
@@ -14,15 +13,15 @@ export function LoginForm(): JSX.Element {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
 
-  // Вернуться на страницу, с которой вышли на форму входа, — только если это
-  // вообще не страница лобби. Ссылка вида `/lobbies/7` могла остаться в истории
-  // от попытки открыть чужое или ещё не принятое приглашение: после входа
-  // `RequireAuth` возвращал ровно туда, и человек сразу получал отказ
-  // «только владелец или участник», ничего не понимая. Приглашение лежит в
-  // списке, поэтому возвращаем в список.
-  const requested = (location.state as { from?: string } | null)?.from;
-  const from =
-    requested === undefined || /^\/lobbies\/[^/]+/.test(requested) ? '/lobbies' : requested;
+  // После входа — ВСЕГДА список лобби, независимо ни от чего.
+//
+// Раньше здесь стояло «вернуться туда, откуда вышли», и это приводило к тому,
+// что человек, вышедший из аккаунта на странице лобби, после входа оказывался
+// снова на ней — либо на отказе «только владелец или участник», либо на экране
+// «ключ потерян». Список лобби — единственное разумное место входа: там человек
+// видит свои лобби и приглашения, а к конкретному лобби попадёт сам, если у него
+// есть доступ.
+  const from = '/lobbies';
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();

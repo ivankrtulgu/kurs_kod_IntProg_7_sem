@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 import { useAuthStore } from '../../store/auth';
 
@@ -10,7 +10,6 @@ const PASSWORD_MAX = 128;
 
 export function RegisterForm(): JSX.Element {
   const navigate = useNavigate();
-  const location = useLocation();
   const register = useAuthStore((state) => state.register);
   const pending = useAuthStore((state) => state.pending);
   const error = useAuthStore((state) => state.error);
@@ -20,12 +19,9 @@ export function RegisterForm(): JSX.Element {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
 
-  // После регистрации всегда попадаем в список лобби, даже если до этого
-  // пробовали открыть конкретное лобби: у новичка нет ни доступа, ни принятого
-  // приглашения, и возврат на `/lobbies/{id}` вёл бы на страницу с отказом.
-  const requested = (location.state as { from?: string } | null)?.from;
-  const from =
-    requested === undefined || /^\/lobbies\/[^/]+/.test(requested) ? '/lobbies' : requested;
+  // После регистрации — всегда список лобби, по той же причине, что и после
+  // входа: возврат на страницу лобби приводил к отказу или экрану «ключ потерян».
+  const from = '/lobbies';
 
   const usernameLength = username.trim().length;
   const usernameOk = usernameLength >= USERNAME_MIN && usernameLength <= USERNAME_MAX;
