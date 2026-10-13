@@ -5,11 +5,11 @@ export function CreateLobbyPage(): JSX.Element {
     <div className="stack">
       <header className="page-head">
         <div>
-          <p className="page-head__eyebrow">новая сессия</p>
+          <p className="page-head__eyebrow">новое голосование</p>
           <h1>Создать лобби</h1>
           <p className="lede" style={{ marginTop: 'var(--s-2)' }}>
-            Вы задаёте альтернативы и порог завершения. Каждому приглашённому эксперту будет выдан
-            одноразовый токен — по нему он один раз войдёт в лобби.
+            Вы задаёте альтернативы и порог завершения. Каждому приглашённому эксперту
+            будет выдана ссылка — по ней он один раз войдёт в лобби.
           </p>
         </div>
       </header>

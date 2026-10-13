@@ -100,7 +100,7 @@ export function statusLabel(status: LobbyStatus): string {
 const METHOD_LABELS: Record<string, string> = {
   sum: 'Сумма оценок',
   borda: 'Баллы по местам',
-  kendall_w: 'Согласованность (W)',
+  kendall_w: 'Согласованность оценок',
 };
 
 export function methodLabel(method: string): string {

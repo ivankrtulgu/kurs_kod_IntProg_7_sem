@@ -98,8 +98,7 @@ export function LobbyPage(): JSX.Element {
 
       {lobby.status === 'active' ? (
         <p className="hint" style={{ textAlign: 'center' }}>
-          Прогресс в реальном времени: {pluralNamed(done, 'доля')} из {required} ·{' '}
-          {pluralNamed(lobby.joined_count, 'эксперт')} подключилось
+          Ответили: {done} из {required} · {pluralNamed(lobby.joined_count, 'эксперт')} подключилось
         </p>
       ) : null}
     </div>

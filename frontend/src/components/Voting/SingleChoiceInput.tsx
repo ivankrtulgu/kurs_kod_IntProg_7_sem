@@ -28,8 +28,7 @@ export function SingleChoiceInput({
   return (
     <div className="stack">
       <p className="hint">
-        Выберите одну альтернативу. На сервер уйдут доли от разбиения вектора, где у выбранной
-        альтернативы стоит 1, а у остальных — 0.
+        Выберите одну альтернативу — это ваш единственный голос в этом голосовании.
       </p>
 
       <div className="choice" role="radiogroup" aria-label="Выбор альтернативы">

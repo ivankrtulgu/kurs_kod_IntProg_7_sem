@@ -352,9 +352,9 @@ export function CreateLobbyForm(): JSX.Element {
             onChange={(event) => setExpertsRequired(Number(event.target.value))}
           />
           <span className="hint">
-            {EXPERTS_MIN}–{EXPERTS_MAX}. Каждая оценка будет разбита на столько же долей.
-            Ниже {EXPERTS_MIN} нельзя: итог публикуется открытым текстом, и при двух
-            экспертах любой из них восстановил бы оценки другого, вычтя свои из итога.
+            От {EXPERTS_MIN} до {EXPERTS_MAX}. Меньше {EXPERTS_MIN} нельзя: итог
+            публикуется открытым текстом, и при двух экспертах любой из них сумел бы
+            вычесть свою оценку из общего результата и узнать оценку другого.
           </span>
           {validation.experts !== undefined ? (
             <span className="hint hint--error">{validation.experts}</span>
@@ -427,7 +427,7 @@ export function CreateLobbyForm(): JSX.Element {
 
       <div className="row-between">
         <span className="hint">
-          После создания каждому приглашённому будет выдан одноразовый токен для входа в лобби.
+          После создания каждому приглашённому будет выдана ссылка для входа в лобби.
           {alternatives.length > 0
             ? ` Сейчас альтернатив: ${pluralNamed(
                 alternatives.filter((item) => item.trim() !== '').length,

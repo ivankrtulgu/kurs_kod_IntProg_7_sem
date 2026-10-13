@@ -77,19 +77,21 @@ export function BarrierWait({
 
       <div className="btn-row">
         <span className={`badge${connected ? ' badge--ok' : ' badge--warn'}`}>
-          {connected ? 'канал подключён' : 'канал не подключён'}
+          {connected ? 'обновления включены' : 'обновления не подключены'}
         </span>
         {!connected ? (
           <>
             <span className="hint">
-              {attempts > 0 ? `переподключений: ${attempts}` : 'ожидание соединения'}
+              {attempts > 0 ? `попыток подключиться: ${attempts}` : 'пробуем подключиться'}
             </span>
             <button type="button" className="btn btn--ghost" onClick={onReconnect}>
-              Переподключить сейчас
+              Попробовать снова
             </button>
           </>
         ) : null}
-        <span className="hint">пока канал молчит, состояние обновляется опросом</span>
+        {!connected ? (
+          <span className="hint">пока обновления не приходят, данные сверяем сами</span>
+        ) : null}
       </div>
     </section>
   );

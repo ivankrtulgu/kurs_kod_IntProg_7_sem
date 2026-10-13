@@ -32,14 +32,14 @@ export function PeerGate({
   return (
     <section className="card stack" aria-labelledby="peer-gate-title">
       <div className="card__head stack stack--tight">
-        <span className="caps">этап 0 · ключи</span>
+        <span className="caps">шаг 1 · ожидание</span>
         <h2 id="peer-gate-title" style={{ fontSize: 'var(--t-lg)' }}>
           Ещё не все начали
         </h2>
       </div>
 
       <p className="hint">
-        Оценки можно оценивать только когда зашли все участники — так оценки
+        Оценивать можно только когда зашли все участники — только так оценки
         защищены от постороннего вмешательства. Пока список неполон, подождите.
       </p>
 
@@ -76,7 +76,8 @@ export function PeerGate({
 
       {!connected ? (
         <p className="hint">
-          Канал обновлений сейчас не подключён, список обновляется опросом раз в несколько секунд.
+          Обновления сейчас приходят не сразу, список может отставать на несколько
+          секунд.
         </p>
       ) : null}
 

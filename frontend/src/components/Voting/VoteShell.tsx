@@ -190,8 +190,8 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
       <div className="row-between">
         <span className="hint">
           {sealed === null
-            ? 'Отправить можно один раз: конверт нельзя отозвать до конца сессии.'
-            : 'Оценка уже зашифрована и отправлена — вернуться к ней нельзя.'}
+            ? 'Отправить можно один раз: вернуть оценку не получится.'
+            : 'Оценка уже отправлена — вернуться к ней нельзя.'}
         </span>
         <button
           type="button"

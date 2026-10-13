@@ -38,10 +38,10 @@ export function AppShell(): JSX.Element {
       <footer className="shell__foot">
         <div className="shell__foot-inner">
           <span>
-            Сервер не видит ваших оценок: он получает только зашифрованные части и
+            Сервер не видит ваших оценок: он получает только нечитаемые части и
             считает общую сумму.
           </span>
-          <span className="mono xs">заряжено в браузере</span>
+          <span className="mono xs">считается в браузере</span>
         </div>
       </footer>
     </div>

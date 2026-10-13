@@ -42,15 +42,22 @@ export function RankingWithTiesInput({
   const [selected, setSelected] = useState<number | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
 
-  const draft = useMemo<VoteDraft>(() => {
-    const values = new Array<number>(alternatives.length).fill(0);
+const draft = useMemo<VoteDraft>(() => {
+    const values = new Array(alternatives.length).fill(0);
     slots.forEach((slot, position) => {
       const rank = groupRank(position + 1, slot.members.length);
       for (const member of slot.members) values[member] = rank;
     });
+    // Готовность — это «все альтернативы получили место», а не «столько же
+    // строк, сколько альтернатив». Прежняя проверка сравнивала длины списков и
+    // поэтому объявляла голосование незавершённым, когда эксперт склеил ВСЕ
+    // альтернативы в одну группу: строк становилось 1, а альтернатив 3, кнопка
+    // отправки не активировалась никогда, и такой голос было невозможно сдать.
+    // Наблюдалось в браузере на `ranking_with_ties`.
+    const placed = slots.reduce((sum, slot) => sum + slot.members.length, 0);
     return {
       values,
-      complete: slots.length === alternatives.length,
+      complete: placed === alternatives.length && slots.every((slot) => slot.members.length > 0),
     };
   }, [slots, alternatives.length]);
 
@@ -69,11 +76,20 @@ export function RankingWithTiesInput({
       const from = previous.findIndex((slot) => slot.members.includes(moving));
       const to = previous.findIndex((slot) => slot.members.includes(index));
       if (from === -1 || to === -1 || from === to) return previous;
-      return previous.map((slot, position) => {
-        if (position === from) return { members: slot.members.filter((m) => m !== moving) };
-        if (position === to) return { members: [...slot.members, moving] };
-        return slot;
-      });
+      const next = previous.slice();
+      next[from] = { members: (next[from]?.members ?? []).filter((m) => m !== moving) };
+      next[to] = { members: [...(next[to]?.members ?? []), moving] };
+      // Слот, из которого ушла ЕДИНСТВЕННАЯ альтернатива, удаляем целиком.
+      // Иначе в списке остаётся строка без единой альтернативы, но с номером
+      // места: `groupRank(position + 1, 0)` даёт полуцелое вида 0.5, и этот
+      // фиктивный слот попадает в вектор рангов. Наблюдалось в браузере: после
+      // склейки двух чипов список показывал пустое место «0.5», а `complete`
+      // при этом оставался истинным (длина списка не изменилась), то есть
+      // испорченный вектор уходил на сервер как обычный. Обратное действие
+      // `splitGroup` слоты удаляет корректно — здесь была асимметрия.
+      return next[from]?.members.length === 0
+        ? next.filter((_, position) => position !== from)
+        : next;
     });
     setSelected(null);
   }

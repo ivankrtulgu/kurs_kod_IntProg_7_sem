@@ -40,9 +40,9 @@ function CopyableToken({ lobbyId, token }: { lobbyId: number; token: string }): 
         type="button"
         className="btn btn--ghost btn--sm"
         onClick={() => void copy(token)}
-        title="Скопировать сам токен"
+        title="Скопировать код приглашения"
       >
-        {copied === 'ok' ? 'скопировано' : 'токен'}
+        {copied === 'ok' ? 'скопировано' : 'код'}
       </button>
       <button
         type="button"
@@ -163,7 +163,7 @@ export function InvitationList({ lobby }: { lobby: LobbyDetail }): JSX.Element {
             <thead>
               <tr>
                 <th>Эксперт</th>
-                <th>Одноразовый токен</th>
+                <th>Код приглашения</th>
                 <th>Статус</th>
                 <th>Вошёл</th>
               </tr>

@@ -25,7 +25,7 @@ export function LobbyDetails({ lobby }: { lobby: LobbyDetail }): JSX.Element {
   const voteNote = isOwner
     ? 'Вы владелец сессии. Оценки подают приглашённые эксперты — вы видите итог, но не голосуете.'
     : lobby.has_voted
-      ? 'Ваши доли уже приняты. Изменить голосование нельзя — это цена конфиденциальности.'
+      ? 'Ваша оценка уже принята. Изменить её нельзя — так оценки остаются конфиденциальными.'
       : null;
 
   return (
@@ -58,7 +58,7 @@ export function LobbyDetails({ lobby }: { lobby: LobbyDetail }): JSX.Element {
               className="btn btn--primary"
               onClick={() => navigate(`/lobbies/${lobby.id}/results`)}
             >
-              Итоги и коэффициент W
+              Итоги голосования
             </button>
           ) : null}
         </div>
@@ -86,7 +86,7 @@ export function LobbyDetails({ lobby }: { lobby: LobbyDetail }): JSX.Element {
         </div>
 
         <div className="card card--sunk stack stack--tight">
-          <span className="caps">долей на оценку (K)</span>
+          <span className="caps">нужно экспертов</span>
           <strong className="num">{lobby.experts_required}</strong>
           <span className="hint">
             {pluralNamed(lobby.joined_count, 'эксперт')} подключилось
@@ -106,11 +106,11 @@ export function LobbyDetails({ lobby }: { lobby: LobbyDetail }): JSX.Element {
         </div>
         <p className="hint">
           {isCompleted
-            ? 'Все доли собраны, сессия закрыта и результаты рассчитаны.'
-            : `Сессия завершится автоматически, когда поступит ${pluralNamed(
+            ? 'Все оценки собраны, голосование закрыто и результаты рассчитаны.'
+            : `Голосование завершится автоматически, когда оценят ${pluralNamed(
                 lobby.experts_required,
-                'доля',
-              )} от ${pluralNamed(lobby.experts_required, 'эксперт')}.`}
+                'эксперт',
+              )}.`}
         </p>
         {voteNote !== null ? <p className="note note--indigo">{voteNote}</p> : null}
       </section>

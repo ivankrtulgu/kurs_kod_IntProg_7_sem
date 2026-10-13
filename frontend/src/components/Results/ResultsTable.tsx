@@ -60,9 +60,9 @@ export function ResultsTable({ results }: { results: Results }): JSX.Element {
 }
 
 function methodNote(method: string, results: Results): string {
-  if (method === 'sum') return `базовый метод: ${directionMetric(results.direction)}`;
-  if (method === 'borda') return 'ранжирование: максимум баллов побеждает';
-  return 'согласованность группы с поправкой на ничьи';
+  if (method === 'sum') return `базовый способ: ${directionMetric(results.direction)}`;
+  if (method === 'borda') return 'ранжирование: больше баллов — лучше';
+  return 'насколько оценки экспертов совпадают, с учётом ничьих';
 }
 
 /** §5.4 `methods` — какие формулы реально применились к этой сессии. */
