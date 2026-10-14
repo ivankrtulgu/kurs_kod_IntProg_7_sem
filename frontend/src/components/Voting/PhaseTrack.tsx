@@ -17,13 +17,17 @@ interface Step {
 }
 
 const STEPS: readonly Step[] = [
-  { stage: 'peers', mark: '1', title: 'Начало', note: 'ждём, пока за все участники' },
-  { stage: 'phase1', mark: '2', title: 'Оценка', note: 'вы выбираете и отправляете' },
-  { stage: 'phase2', mark: '3', title: 'Завершение', note: 'ждём остальных ответов' },
+  { stage: 'phase1', mark: '1', title: 'Оценка', note: 'вы выбираете и отправляете' },
+  { stage: 'phase2', mark: '2', title: 'Завершение', note: 'ждём остальных ответов' },
 ];
 
-/** Порядковый номер этапа для сравнения «позади / здесь / впереди». */
-const POSITION: Record<Stage, number> = { peers: 0, phase1: 1, barrier: 2, phase2: 2, done: 3 };
+/**
+ * Порядковый номер этапа для сравнения «позади / здесь / впереди».
+ *
+ * Этапа, на котором ждут подключения всех участников, здесь больше нет —
+ * отдельная оценка того, «сколько ещё не зашли», живёт на экране оценки.
+ */
+const POSITION: Record<Stage, number> = { phase1: 0, barrier: 1, phase2: 1, done: 2 };
 
 export function PhaseTrack({ stage }: { stage: Stage }): JSX.Element {
   const current = POSITION[stage];
@@ -37,7 +41,7 @@ export function PhaseTrack({ stage }: { stage: Stage }): JSX.Element {
       {STEPS.map((step) => {
         const position = POSITION[step.stage];
         const isDone = position < current;
-        const isCurrent = step.stage === 'phase2' ? current >= 2 : position === current;
+        const isCurrent = step.stage === 'phase2' ? current >= 1 : current === 0;
         return (
           <li
             key={step.stage}

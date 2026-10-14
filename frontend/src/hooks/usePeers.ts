@@ -175,7 +175,7 @@ export function usePeers(lobbyId: number, enabled: boolean): UsePeers {
         return;
       }
 
-// Ключ на моём слоте уже есть, но не мой. Это нормальный возврат после
+      // Ключ на моём слоте уже есть, но не мой. Это нормальный возврат после
       // перезагрузки вкладки или смены аккаунта: приватный ключ не пережил
       // страницу, поэтому новый открытый ключ другой. Раньше здесь сразу
       // ставился `keyConflict`, и человек упирался в экран «ключ потерян» даже
@@ -183,9 +183,12 @@ export function usePeers(lobbyId: number, enabled: boolean): UsePeers {
       //
       // Теперь сначала пробуем опубликовать свой. Сервер откажет (409) ровно
       // тогда, когда под прежним ключом уже есть отправленные или адресованные
-      // конверты — то есть когда подмена действительно необратима.
+      // конверты — то есть когда подмена действительно необратима. Пустой слот
+      // (ключа ещё нет) публикуем всегда: адресовать конверт в него было нечем,
+      // а без публикации вход на страницу голосования оставлял бы слот пустым
+      // и состав «не собирался» никогда.
       let list: PeerList;
-      if (mine.public_key === null || mine.public_key === key.publicKey) {
+      if (mine.public_key === key.publicKey) {
         list = fetched;
       } else {
         try {
@@ -206,7 +209,7 @@ export function usePeers(lobbyId: number, enabled: boolean): UsePeers {
         }
       }
 
-list = withOwnKey(list, fetched.my_slot, key.publicKey);
+      list = withOwnKey(list, fetched.my_slot, key.publicKey);
 
       const peers = list.slots.map(toPeerSlot);
       const missing = peers.filter((peer) => peer.publicKey === null);

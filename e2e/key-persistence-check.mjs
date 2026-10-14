@@ -47,10 +47,14 @@ const OWNER = `own_${stamp}`;
 const A = `ka_${stamp}`;
 const B = `kb_${stamp}`;
 
-/** Ждём любого из трёх состояний страницы голосования. */
+/** Ждём любого из состояний страницы голосования (надписи на кнопках рендерятся
+ *  в верхнем регистре через CSS, поэтому совпадение регистронезависимо). */
 async function waitVoting(page) {
   await page.waitForFunction(
-    () => /Отправить оценку|Ещё не все начали|Голосование недоступно/.test(document.body.innerText),
+    () =>
+      /Отправить оценку|Сохранить оценку|Ещё не все начали|Голосование недоступно/i.test(
+        document.body.innerText,
+      ),
     undefined,
     { timeout: 30000 },
   );
@@ -103,9 +107,9 @@ try {
     return peers.data.slots
       .map((slot) => slot.public_key)
       .filter((value) => value !== null)
-      .sort()
-      .join('|');
+      .sort();
   };
+  const sameKeys = (a, b) => a.join('|') === b.join('|');
 
   // ── Первый аккаунт открывает страницу ─────────────────────────────────────
   const first = await openAs(A);
@@ -119,7 +123,6 @@ try {
     keysBefore = await publishedKeys(first.token);
   }
   check(keysBefore.length > 0, 'ключ опубликован при первом открытии', `${keysBefore.length} ключей`);
-
   // ── Перезагрузка страницы ──────────────────────────────────────────────────
   await first.page.reload({ waitUntil: 'domcontentloaded' });
   await waitVoting(first.page);
@@ -127,13 +130,14 @@ try {
   check(!/восстановить ничего нельзя/.test(afterReload), 'после ПЕРЕЗАГРУЗКИ нет «ключ потерян»');
   const keysAfter = await publishedKeys(first.token);
   check(
-    keysAfter === keysBefore,
+    sameKeys(keysAfter, keysBefore),
     'после перезагрузки ключи ТЕ ЖЕ — пара восстановлена, а не создана заново',
-    keysAfter === keysBefore ? '' : 'набор открытых ключей изменился',
+    sameKeys(keysAfter, keysBefore) ? '' : 'набор открытых ключей изменился',
   );
-  await first.context.close();
+  // Контекст первого аккаунта НЕ закрываем: возврат ниже должен произойти в том
+  // же браузерном профиле, иначе IndexedDB пусто и ключ честно создаётся заново.
 
-  // ── Чужой аккаунт ──────────────────────────────────────────────────────────
+  // ── Чужой аккаунт в отдельном браузере ─────────────────────────────────────
   const second = await openAs(B);
   await second.page.goto(`${BASE}/lobbies/${lobbyId}/vote`, { waitUntil: 'domcontentloaded' });
   await waitVoting(second.page);
@@ -141,19 +145,21 @@ try {
   check(!/восстановить ничего нельзя/.test(bBody), 'второй аккаунт: без «ключ потерян»');
   await second.context.close();
 
-  // ── Возврат к первому ──────────────────────────────────────────────────────
-  const back = await openAs(A);
-  await back.page.goto(`${BASE}/lobbies/${lobbyId}/vote`, { waitUntil: 'domcontentloaded' });
-  await waitVoting(back.page);
-  const backBody = await back.page.locator('body').innerText();
+  // ── Возврат к первому: тот же профиль, что и вначале ───────────────────────
+  // Чужой вход добавляет собственный ключ второго аккаунта, поэтому набор вправе
+  // вырасти. Проверяем ровно заявленное: ключ ПЕРВОГО аккаунта восстановлен тем же.
+  await first.page.goto(`${BASE}/lobbies/${lobbyId}/vote`, { waitUntil: 'domcontentloaded' });
+  await waitVoting(first.page);
+  const backBody = await first.page.locator('body').innerText();
   check(!/восстановить ничего нельзя/.test(backBody), 'возврат к первому аккаунту: без «ключ потерян»');
-  const keysBack = await publishedKeys(back.token);
+  const keysBack = await publishedKeys(first.token);
+  const firstKept = keysBefore.every((key) => keysBack.includes(key));
   check(
-    keysBack === keysBefore,
+    firstKept,
     'ключ первого аккаунта не сменился после чужого входа',
-    keysBack === keysBefore ? '' : 'набор открытых ключей изменился',
+    firstKept ? '' : 'набор открытых ключей изменился',
   );
-  await back.context.close();
+  await first.context.close();
 } finally {
   await browser.close();
 }

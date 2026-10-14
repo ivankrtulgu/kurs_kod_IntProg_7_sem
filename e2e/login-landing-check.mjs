@@ -72,8 +72,15 @@ try {
 
   /** Выйти, открыть `target`, войти через настоящую форму и вернуть адрес. */
   const landingAfterLogin = async (target) => {
-    await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' });
-    await page.evaluate(() => window.localStorage.removeItem('smpc.auth'));
+    // Выходим НАСТОЯЩЕЙ кнопкой, а не очисткой localStorage: хранилище — только
+    // проекция состояния zustand, и пока страница жива, `verify()` тут же
+    // записывает токен обратно. Сброс localStorage «выхода» не делает, и сценарий
+    // проверял бы не то, что заявлено.
+    const logoutButton = page.getByRole('button', { name: /выйти/i });
+    if ((await logoutButton.count()) > 0) {
+      await logoutButton.click();
+      await page.waitForURL(/\/login/, { timeout: 10000 }).catch(() => null);
+    }
     await page.goto(`${BASE}${target}`, { waitUntil: 'domcontentloaded' });
     await page.waitForURL(/\/login/, { timeout: 20000 }).catch(() => null);
 

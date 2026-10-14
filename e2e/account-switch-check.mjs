@@ -110,13 +110,16 @@ try {
   await page.goto(`${BASE}/lobbies/${lobbyId}/vote`, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(3000);
   // Страница после смены аккаунта сначала отдаёт скелетон: ключ генерируется заново,
-// а это занимает время. Фиксированная пауза была ненадёжна, поэтому ждём
-// появления одного из двух состояний — экран ожидания или форма.
-const rendered = await page
+  // а это занимает время. Фиксированная пауза была ненадёжна, поэтому ждём
+  // появления одного из состояний — экран ожидания или форма (её кнопка теперь
+  // «Сохранить оценку», пока не собрался полный состав).
+  const rendered = await page
     .waitForFunction(
       () => {
         const text = document.body.innerText;
-        return /Отправить оценку|Ещё не все начали|Голосование недоступно/.test(text);
+        return /Отправить оценку|Сохранить оценку|Ещё не все начали|Голосование недоступно/i.test(
+          text,
+        );
       },
       undefined,
       { timeout: 30000 },
@@ -135,7 +138,10 @@ const rendered = await page
     'второй аккаунт не видит имени первого (утечек нет)',
   );
 
-  const hasForm = /Отправить оценку/.test(secondBody) || /Ещё не все начали/.test(secondBody);
+  const hasForm =
+    /Отправить оценку/i.test(secondBody) ||
+    /Сохранить оценку/i.test(secondBody) ||
+    /Ещё не все начали/i.test(secondBody);
   check(
     rendered && hasForm,
     'второй аккаунт видит нормальный экран ожидания или формы',

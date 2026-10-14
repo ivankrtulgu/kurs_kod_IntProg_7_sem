@@ -50,6 +50,16 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
   const sealed = useExpertSession((state) => state.sealed[lobbyId] ?? null);
 
   const [draft, setDraft] = useState<VoteDraft>(EMPTY_DRAFT);
+  /**
+   * Черновик уже принят и лежит на диске — то есть ранжирование сделано, а
+   * отправить его пока нельзя: не у всех участников опубликованы ключи.
+   *
+   * Это и есть «не ждать, пока все зайдут»: выбор делается сразу, а криптография
+   * догоняет сама, когда состав закроется.
+   */
+  const [draftSaved, setDraftSaved] = useState(false);
+  /** Диск ещё не спросили: без этого ответа ранний рендер показал бы пустую форму. */
+  const [draftLoaded, setDraftLoaded] = useState(false);
   const [sealing, setSealing] = useState(false);
   const [phaseOneError, setPhaseOneError] = useState<string | null>(null);
   /** null, пока сервер не подтвердил приём фазы 1. */
@@ -88,7 +98,6 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
     submittedCount >= lobby.experts_required;
 
   const stage = resolveStage({
-    keysReady: peers.ready,
     sealed: sealed !== null,
     uploaded: uploadedAt !== null,
     barrier,
@@ -96,6 +105,18 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
   });
 
   const handleDraft = useCallback((next: VoteDraft) => setDraft(next), []);
+
+  /**
+   * Правки в уже принятом черновике обязаны доехать до диска.
+   *
+   * Без этой строки человек мог править оценку после «сохранить», уйти — и все
+   * изменения остались бы в памяти умершей вкладки: на диске жила бы первая
+   * версия, а форма показала бы другую.
+   */
+  useEffect(() => {
+    if (!draftLoaded || !draftSaved || !draft.complete) return;
+    void useExpertSession.getState().rememberDraft(lobbyId, draft);
+  }, [draftLoaded, draftSaved, draft, lobbyId]);
 
   /** null, если ключи ещё не собраны: шифровать пока нечем. */
   async function sealNow(): Promise<SealedVote | null> {
@@ -129,13 +150,19 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
       if (sealedVote === null) return;
       await submitShares(lobbyId, phaseOneBody(sealedVote, withTies));
       setUploadedAt(Date.now());
+      // Оценка больше не «черновик», а принятая запись: удаляем, чтобы вернувшийся
+      // по ссылке эксперт не увидел старую форму вместо непередаваемого статуса.
+      await useExpertSession.getState().dropDraft(lobbyId);
+      setDraftSaved(false);
     } catch (cause: unknown) {
       // 409 — не поломка: сервер уже держит ровно эти конверты (сорванная
-      // отправка, возврат на страницу после ухода в лобби). Отправка идёт теми
-      // же байтами, поэтому набор на сервере от неё не меняется — фаза 1
+      // отправка, возврат на страницу после ухода в лобби). Отправка идёт теми же
+      // байтами, поэтому набор на сервере от неё не меняется — фаза 1
       // считается выполненной.
       if (cause instanceof ApiError && cause.status === 409) {
         setUploadedAt(Date.now());
+        await useExpertSession.getState().dropDraft(lobbyId);
+        setDraftSaved(false);
         return;
       }
       setPhaseOneError(describeError(cause));
@@ -144,6 +171,64 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
       setSealing(false);
     }
   }
+
+  /**
+   * Отправка оценки — два разных действия, в зависимости от того, закрылся ли
+   * состав.
+   *
+   * Ключи уже собраны — запечатываем и отправляем, как раньше. Ключей ещё нет —
+   * раньше здесь пришлось бы отказать и заставить человека ждать всех. Теперь
+   * черновик уходит на диск, а криптография догоняет сама: запечатывание и POST
+   * выполняются, как только состав закроется, даже если человек уже ушёл.
+   */
+  async function handleVote(): Promise<void> {
+    if (peers.ready) {
+      await submitPhaseOne();
+      return;
+    }
+    await useExpertSession.getState().rememberDraft(lobbyId, draft);
+    setDraftSaved(true);
+  }
+
+  /**
+   * Состав закрылся — пора досчитать черновик, который оставили, когда ещё не все
+   * были в лобби.
+   *
+   * Это единственный шаг, после которого «зайти раз, проголосовать, выйти»
+   * заканчивается результатом у организатора: ключи добрались уже после ухода,
+   * и участие человека в отправке больше не требуется.
+   *
+   * `draft` — в зависимостях намеренно: без него эффект сработал бы до того, как
+   * восстановленный с диска черновик попадёт в состояние, и запечатал бы пустой
+   * вектор.
+   */
+  useEffect(() => {
+    if (!peers.ready || sealed !== null || uploadedAt !== null) return;
+    if (!draft.complete) return;
+    if (useExpertSession.getState().peekDraft(lobbyId) === undefined) return;
+    void submitPhaseOne();
+  }, [peers.ready, sealed, uploadedAt, draft, lobbyId]);
+
+  /**
+   * Подъём черновика с диска при входе на страницу.
+   *
+   * `draftLoaded` ставится и при отсутствии записи: без этого страница ждала бы
+   * черновика, которого не существовало вовсе, и форма не появилась бы вообще.
+   */
+  useEffect(() => {
+    let alive = true;
+    void useExpertSession.getState().restoreDraft(lobbyId).then((stored) => {
+      if (!alive) return;
+      if (stored !== undefined && stored.complete) {
+        setDraft(stored);
+        setDraftSaved(true);
+      }
+      setDraftLoaded(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [lobbyId]);
 
   /**
  * * Возврат на страницу голосования после отправки фазы 1.
@@ -196,6 +281,8 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
         phaseTwo={phaseTwo}
         sealed={sealed}
         draft={draft}
+        draftSaved={draftSaved}
+        draftLoaded={draftLoaded}
         uploaded={uploadedAt !== null}
         barrier={barrier}
         submittedCount={submittedCount}
@@ -204,7 +291,7 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
         sealing={sealing}
         phaseOneError={phaseOneError}
         onDraft={handleDraft}
-        onSubmit={() => void submitPhaseOne()}
+        onSubmit={() => void handleVote()}
         onRetryPhaseTwo={phaseTwo.retry}
         onForget={forgetSlot}
       />

@@ -46,7 +46,7 @@
 import { create } from 'zustand';
 
 import { generateExpertKeyPair } from '../smpc/crypto';
-import type { ShareBlob, TieShareBlob } from '../types';
+import type { ShareBlob, TieShareBlob, VoteDraft } from '../types';
 
 /** Пара ключей слота. `publicKey` уходит на сервер, `privateKey` — никогда. */
 export interface ExpertKey {
@@ -86,11 +86,27 @@ const DB_NAME = 'smpc-expert-session';
  * `onupgradeneeded`, поэтому `sealed` не появлялось, запись доли молча падала, и
  * лобби навсегда оставалось с полным «3 / 3», но без итога. Ключи при этом
  * переживали перезагрузку — `keypairs` существовало с самого начала.
+ *
+ * Версия 3 — то же правило и та же цена: добавлено хранилище `drafts`. Оно
+ * платформенно независимо от ключей и долей, но правило про версию от этого не
+ * мягче: черновик, записанный в базу версии 2, не появился бы у браузера, у
+ * которого база уже заложена, и ранжирование «пока остальные не подключились»
+ * пришлось бы делать заново.
  */
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE = 'keypairs';
 /** Запечатанные доли фазы 1. Отдельное хранилище, потому что структура другая. */
 const SEALED_STORE = 'sealed';
+/**
+ * Черновик оценки, сделанный **до** того, как все участники опубликовали ключи.
+ *
+ * Шифровать раньше нельзя: каждой доле нужен открытый ключ слота-адресата, а их
+ * ещё нет. Но откладывать сам выбор до прихода остальных было бы глупо, поэтому
+ * черновик лежит на диске, а запечатывание и отправка досчитываются сами, когда
+ * состав закрылся. Человек уходит со страницы независимо от того, пришли ли уже
+ * остальные — и ему не нужно никуда возвращаться, чтобы дожать фазу.
+ */
+const DRAFTS_STORE = 'drafts';
 
 /**
  * Идентификатор текущего пользователя.
@@ -157,6 +173,7 @@ function openDatabase(): Promise<IDBDatabase> {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
       if (!db.objectStoreNames.contains(SEALED_STORE)) db.createObjectStore(SEALED_STORE);
+      if (!db.objectStoreNames.contains(DRAFTS_STORE)) db.createObjectStore(DRAFTS_STORE);
       console.info('[сессия] база обновлена до версии', DB_VERSION);
     };
     request.onsuccess = () => resolve(request.result);
@@ -272,9 +289,73 @@ async function deleteSealed(key: string): Promise<void> {
   await withTimeout(work, undefined);
 }
 
+/**
+ * Черновик оценки на диске.
+ *
+ * Это не «свёрнутая форма», а условие, при котором голосование можно начать, пока
+ * остальные ещё не зашли. Единственное отличие от `sealed`: черновик ни на что
+ * не давит и его можно заменить — он зашифруется в доли только один раз, когда
+ * появятся ключи всех слотов, и будет удалён сразу после успешной отправки.
+ */
+async function readDraft(key: string): Promise<VoteDraft | undefined> {
+  const work = (async (): Promise<VoteDraft | undefined> => {
+    const db = await openDatabase();
+    if (!db.objectStoreNames.contains(DRAFTS_STORE)) return undefined;
+    return new Promise<VoteDraft | undefined>((resolve) => {
+      const get = db.transaction(DRAFTS_STORE, 'readonly').objectStore(DRAFTS_STORE).get(key);
+      get.onsuccess = () => resolve(get.result as VoteDraft | undefined);
+      get.onerror = () => resolve(undefined);
+    });
+  })().catch(() => undefined);
+  return withTimeout(work, undefined);
+}
+
+async function writeDraft(key: string, value: VoteDraft): Promise<void> {
+  const work = (async (): Promise<void> => {
+    const db = await openDatabase();
+    if (!db.objectStoreNames.contains(DRAFTS_STORE)) {
+      console.error(`[сессия] хранилища «${DRAFTS_STORE}» нет в базе — черновик НЕ сохранён`);
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const put = db.transaction(DRAFTS_STORE, 'readwrite').objectStore(DRAFTS_STORE).put(value, key);
+      put.onsuccess = () => {
+        console.info(`[сессия] черновик сохранён: ${key}`);
+        resolve();
+      };
+      put.onerror = () => reject(put.error ?? new Error('запись черновика не удалась'));
+    });
+  })().catch((error: unknown) => {
+    console.error(`[сессия] черновик НЕ сохранён (${key}):`, error);
+  });
+  await withTimeout(work, undefined);
+}
+
+/**
+ * Стереть черновик **после** того, как оценка ушла на сервер.
+ *
+ * Пустой досрочный возврат закрывает реальную дыру: черновик остался бы на диске
+ * и при следующем заходе «подсказал бы» старую оценку уже принявшему голос
+ * эксперту, заменив ему запись, которую поменять нельзя.
+ */
+async function deleteDraft(key: string): Promise<void> {
+  const work = (async (): Promise<void> => {
+    const db = await openDatabase();
+    if (!db.objectStoreNames.contains(DRAFTS_STORE)) return;
+    await new Promise<void>((resolve) => {
+      const del = db.transaction(DRAFTS_STORE, 'readwrite').objectStore(DRAFTS_STORE).delete(key);
+      del.onsuccess = () => resolve();
+      del.onerror = () => resolve();
+    });
+  })().catch(() => undefined);
+  await withTimeout(work, undefined);
+}
+
 export interface ExpertSessionState {
   keys: Record<number, ExpertKey>;
   sealed: Record<number, SealedVote>;
+  /** Черновики, ждущие ключей всех слотов. `null` не бывает: есть либо пусто. */
+  drafts: Record<number, VoteDraft>;
   /** Слоты, чья сумма столбца уже опубликована в этой вкладке. */
   published: Record<number, true>;
   /** Полёты `generateExpertKeyPair`, чтобы параллельные вызовы не разошлись. */
@@ -291,6 +372,15 @@ export interface ExpertSessionState {
   peekSealed(lobbyId: number): SealedVote | undefined;
   /** Поднять сохранённую долю с диска — нужно для возобновления фазы 2. */
   restoreSealed(lobbyId: number): Promise<SealedVote | undefined>;
+  /**
+   * Запомнить черновик и дождаться записи на диске: без ожидания переключение
+   * аккаунта обрывает сохранение, и человек вернулся бы в незаполненную форму.
+   */
+  rememberDraft(lobbyId: number, draft: VoteDraft): Promise<void>;
+  peekDraft(lobbyId: number): VoteDraft | undefined;
+  restoreDraft(lobbyId: number): Promise<VoteDraft | undefined>;
+  /** Стереть черновик после того, как оценка реально ушла на сервер. */
+  dropDraft(lobbyId: number): Promise<void>;
   markPublished(lobbyId: number): void;
   peekPublished(lobbyId: number): boolean;
   forget(lobbyId: number): void;
@@ -314,6 +404,7 @@ function assertLobbyId(lobbyId: number): void {
 export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
   keys: {},
   sealed: {},
+  drafts: {},
   published: {},
   generating: {},
 
@@ -390,6 +481,42 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
     return get().sealed[lobbyId];
   },
 
+  async rememberDraft(lobbyId, draft) {
+    assertLobbyId(lobbyId);
+    set((state) => ({ drafts: { ...state.drafts, [lobbyId]: draft } }));
+    // Запись дожидается диска — та же причина, что и у `rememberSealed`.
+    const record = recordKey(lobbyId);
+    if (record !== null) await writeDraft(record, draft);
+  },
+
+  peekDraft(lobbyId) {
+    return get().drafts[lobbyId];
+  },
+
+  async restoreDraft(lobbyId) {
+    assertLobbyId(lobbyId);
+    const present = get().drafts[lobbyId];
+    if (present !== undefined) return present;
+    const record = recordKey(lobbyId);
+    if (record === null) return undefined;
+    const stored = await readDraft(record);
+    if (stored === undefined) return undefined;
+    console.info(`[сессия] черновик поднят с диска: ${record}`);
+    set((state) => ({ drafts: { ...state.drafts, [lobbyId]: stored } }));
+    return stored;
+  },
+
+  async dropDraft(lobbyId) {
+    assertLobbyId(lobbyId);
+    set((state) => {
+      const drafts = { ...state.drafts };
+      delete drafts[lobbyId];
+      return { drafts };
+    });
+    const record = recordKey(lobbyId);
+    if (record !== null) await deleteDraft(record);
+  },
+
   /**
    * Фаза 2 обязана случиться ровно один раз на слот: повторная публикация `A_k`
    * либо упрётся в серверный барьер, либо задвоит сумму столбца.
@@ -405,7 +532,7 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
   },
 
   clearAll() {
-    set({ keys: {}, sealed: {}, published: {}, generating: {} });
+    set({ keys: {}, sealed: {}, drafts: {}, published: {}, generating: {} });
   },
 
   forget(lobbyId) {
@@ -417,19 +544,22 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
     if (record !== null) {
       void deleteStored(record);
       void deleteSealed(record);
+      void deleteDraft(record);
     }
     set((state) => {
       const keys = { ...state.keys };
       const sealed = { ...state.sealed };
+      const drafts = { ...state.drafts };
       const published = { ...state.published };
       delete keys[lobbyId];
       delete sealed[lobbyId];
+      delete drafts[lobbyId];
       // Отметку фазы 2 сбрасываем обязательно: вернувшись в лобби, эксперт должен
       // заново решить, публиковать ли `A_k`, а не молча унаследовать прошлый ответ.
       delete published[lobbyId];
       // `generating` намеренно не трогаем: пока генерация в полёте, полёт — единственная
       // защита от второй генерации для того же слота.
-      return { keys, sealed, published };
+      return { keys, sealed, drafts, published };
     });
   },
 }));

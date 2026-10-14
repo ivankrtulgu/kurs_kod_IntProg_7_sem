@@ -61,6 +61,9 @@ export function PhaseOneForm({
   onSubmit,
   busy,
   error,
+  waitingFor,
+  total,
+  published,
 }: {
   lobby: LobbyDetail;
   draft: VoteDraft;
@@ -68,7 +71,20 @@ export function PhaseOneForm({
   onSubmit: () => void;
   busy: boolean;
   error: string | null;
+  /**
+   * Имена участников, у которых ещё нет публичного ключа.
+   *
+   * Пусто — это не повод отключать форму, а знак, что оценка уйдёт немедленно.
+   * Непусто — оценка не уходит сейчас, но и откладывать ранжирование ради
+   * ожидания не нужно: значение сохраняется и отправится само.
+   */
+  waitingFor: readonly string[];
+  total: number;
+  published: number;
 }): JSX.Element {
+  const waiting = waitingFor.length > 0;
+  const ratio = total === 0 ? 0 : Math.round((published / total) * 100);
+
   return (
     <section className="card stack" aria-labelledby="phase-one-title">
       <div className="card__head stack stack--tight">
@@ -83,6 +99,27 @@ export function PhaseOneForm({
         <strong> изменить её будет уже нельзя</strong>. Проверьте, всё ли верно,
         перед отправкой.
       </p>
+
+      {waiting ? (
+        <div className="card card--sunk stack stack--tight">
+          <p className="hint" style={{ margin: 0 }}>
+            Ранжировать можно <strong>сразу</strong>. Конверты шифруются под ключи всех
+            участников, поэтому отправка уйдёт автоматически — как только подключатся
+            оставшиеся. Можно закрыть страницу и вернуться только за результатами.
+          </p>
+          <div className="lobby-card__foot">
+            <span className="num small">
+              {published} / {total}
+            </span>
+            <div className="meter">
+              <div className="meter__fill" style={{ width: `${ratio}%` }} />
+            </div>
+          </div>
+          <p className="hint" style={{ margin: 0 }}>
+            Ждём: {waitingFor.join(', ')}
+          </p>
+        </div>
+      ) : null}
 
       <DraftInput lobby={lobby} onDraft={onDraft} />
 
@@ -99,7 +136,7 @@ export function PhaseOneForm({
           onClick={onSubmit}
           disabled={busy || !draft.complete}
         >
-          {busy ? 'Отправляем…' : 'Отправить оценку'}
+          {busy ? 'Отправляем…' : waiting ? 'Сохранить оценку' : 'Отправить оценку'}
         </button>
         {!draft.complete ? <span className="hint">заполните все поля</span> : null}
       </div>
