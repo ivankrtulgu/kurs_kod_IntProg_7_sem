@@ -1,25 +1,46 @@
 /**
- * Секретное состояние эксперта, которое **никогда** не покидает память вкладки.
+ * Ключи слота эксперта: IndexedDB вместо памяти вкладки.
  *
- * Здесь лежат ровно две **секретные** вещи, без которых протокол не работает:
+ * ## Зачем это нужно
  *
- *  1. Пара ключей ECDH слота. Приватный ключ создан с `extractable = false`,
- *     поэтому его нельзя ни сериализовать, ни отдать в `localStorage`: после
- *     перезагрузки страницы он исчезает безвозвратно, и это не баг, а условие
- *     задачи «индивидуальные оценки физически отсутствуют в БД».
- *  2. Собственные доли `s_{me,me}` по каждой альтернати и по поправке T_k —
- *     те самые доли, которые при запечатывании ушли в `keptShare` и на сервер
- *     не отправлялись. Без них фаза 2 не сойдётся: `A_k = Σ_i s_{i,k}`.
+ * Приватный ключ создаётся с `extractable = false`, поэтому его нельзя ни
+ * прочитать, ни сериализовать в строку. Раньше он жил ТОЛЬКО в памяти модуля, и
+ * это ломало обычные действия:
  *
- * Всё прочее в сторе — служебное: отметка `published` (сумма столбца этого слота
- * уже опубликована) и полёты генерации ключа. Цифр оценок в них нет, поэтому
- * «ровно две секретные вещи» выше — про тайники, а не про все поля состояния.
+ *   * перезагрузка страницы → ключ исчезал, новый открытый ключ не совпадал с
+ *     серверным, и слот запирался навсегда под экраном «ключ потерян»;
+ *   * выход и вход в тот же аккаунт → то же самое;
+ *   * вторая вкладка на то же лобби → ещё одна пара ключей, тот же тупик.
  *
- * Zustand выбран без `persist`: любой middleware хранилища здесь означал бы
- * либо приватный ключ на диске, либо переживание перезагрузки, что в обоих
- * случаях ломает модель угроз. Вместо этого состояние живёт в замыкании модуля
- * и переживает только перемонтирование компонентов внутри одной вкладки —
- * этого достаточно, чтобы двойной mount в StrictMode не сменил ключ.
+ * Безнадёжность была в том, что ключ публикуется при ОТКРЫТИИ страницы, а
+ * отправлять оценку можно только после того, как опубликованы ключи всех
+ * участников. Сменить ключ задним числом нельзя: под прежним уже зашифрованы
+ * чужие доли, и они осиротеют.
+ *
+ * ## Почему IndexedDB, а не localStorage
+ *
+ * В localStorage кладутся только строки и числа. Объект `CryptoKey` туда не
+ * записывается: JSON превращает его в мусор. IndexedDB умеет хранить объекты как
+ * есть, через structured clone, и это штатный путь для ключей WebCrypto.
+ *
+ * Приватность при этом не страдает: ключ остаётся `extractable = false`, то есть
+ * прочитать его не может никто — ни страница, ни её скрипты, ни панель
+ * разработчика. Его можно только ИСПОЛЬЗОВАТЬ: хранить и применять — можно,
+ * извлечь — нельзя.
+ *
+ * ## Разделение по аккаунтам
+ *
+ * Запись лежит под ключом `<userId>:<lobbyId>`, поэтому чужие ключи не видны
+ * никогда. Побочный плюс: смена аккаунта больше не требует ничего стирать — у
+ * первого человека ключи остаются на месте, и вернувшись под своим именем, он
+ * продолжит сессию, а не начнёт заново.
+ *
+ * ## Почему это не полноценная защита
+ *
+ * `extractable = false` защищает от ЧТЕНИЯ, но не от кода, который уже
+ * исполняется на странице: он может пользоваться ключом, пока вкладка открыта.
+ * Это ограничение WebCrypto в целом, и от него не защищает ни IndexedDB, ни
+ * что-либо ещё — только HTTPS и отсутствие посторонних скриптов.
  */
 
 import { create } from 'zustand';
@@ -37,10 +58,7 @@ export interface ExpertKey {
  * Результат фазы 1, который обязан пережить ремонтирование: целочисленные
  * значения уже зашифрованы по чужим слотам, изменять их позже нельзя.
  *
- * Здесь же лежат сами конверты. Это нужно не для удобства, а для корректности
- * повтора: если POST оборвался, повторять отправку нужно **тех же самых байтов**.
- * Перезапечатывание дало бы другое разбиение секрета, и при уже частично
- * записанном на сервере наборе мой `A_k` сложился бы из долей разных разбиений.
+ * Держится только в памяти: конверты после отправки повторять не нужно.
  */
 export interface SealedVote {
   mySlot: number;
@@ -52,6 +70,124 @@ export interface SealedVote {
   /** Конверты, отправленные чужим слотам: для повторной отправки тех же байтов. */
   blobs: ShareBlob[];
   tBlobs: TieShareBlob[];
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// IndexedDB
+// ─────────────────────────────────────────────────────────────────────────────
+
+const DB_NAME = 'smpc-expert-session';
+const DB_VERSION = 1;
+const STORE = 'keypairs';
+
+/**
+ * Идентификатор текущего пользователя.
+ *
+ * Ставится из `store/auth`, который импортирует этот модуль, поэтому обратного
+ * импорта быть не может — получился бы цикл. Значение просто передаётся сверху,
+ * тем же приёмом, что и токен в `api/client`.
+ */
+let sessionUserId: number | null = null;
+
+export function setSessionUserId(userId: number | null): void {
+  sessionUserId = userId;
+}
+
+/**
+ * Идентификатор записи. Аккаунт входит в ключ намеренно: ключи разных людей не
+ * должны пересекаться даже на одном устройстве.
+ *
+ * Без известного пользователя возвращается `null`, и тогда работает только память —
+ * то есть поведение не хуже прежнего, просто без переживания перезагрузки.
+ */
+function recordKey(lobbyId: number): string | null {
+  if (sessionUserId === null) return null;
+  return `${String(sessionUserId)}:${String(lobbyId)}`;
+}
+
+/**
+ * Потолок ожидания хранилища.
+ *
+ * Запрос в IndexedDB способен не завершиться НИ успехом, НИ ошибкой — например,
+ * если вкладку в этот момент переводят в фон или блокируют. Тогда промис выше
+ * не сработает никогда, `ensureKey` не вернётся, и страница голосования навсегда
+ * останется на скелонете. Поэтому любое ожидание ограничено по времени: не
+ * дождались — работаем как раньше, только в памяти.
+ */
+const STORE_TIMEOUT_MS = 3000;
+
+function withTimeout<T>(work: Promise<T>, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const finish = (value: T) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const timer = window.setTimeout(() => finish(fallback), STORE_TIMEOUT_MS);
+    work.then(
+      (value) => {
+        window.clearTimeout(timer);
+        finish(value);
+      },
+      () => {
+        window.clearTimeout(timer);
+        finish(fallback);
+      },
+    );
+  });
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('IndexedDB недоступна'));
+    request.onblocked = () => reject(new Error('IndexedDB заблокирована другой вкладкой'));
+  });
+}
+
+async function readStored(key: string): Promise<ExpertKey | undefined> {
+  // Таймаут оборачивает ВСЮ операцию, включая `openDatabase`: открытие базы тоже
+  // умеет не завершиться (например, её держит другая вкладка), и ограничение
+  // только на запрос оставило бы именно эту точку способной зависнуть навсегда.
+  const work = (async (): Promise<ExpertKey | undefined> => {
+    const db = await openDatabase();
+    return new Promise<ExpertKey | undefined>((resolve) => {
+      const get = db.transaction(STORE, 'readonly').objectStore(STORE).get(key);
+      get.onsuccess = () => resolve(get.result as ExpertKey | undefined);
+      get.onerror = () => resolve(undefined);
+    });
+  })().catch(() => undefined);
+  return withTimeout(work, undefined);
+}
+
+async function writeStored(key: string, value: ExpertKey): Promise<void> {
+  const work = (async (): Promise<void> => {
+    const db = await openDatabase();
+    await new Promise<void>((resolve) => {
+      const put = db.transaction(STORE, 'readwrite').objectStore(STORE).put(value, key);
+      put.onsuccess = () => resolve();
+      put.onerror = () => resolve();
+    });
+  })().catch(() => undefined);
+  await withTimeout(work, undefined);
+}
+
+async function deleteStored(key: string): Promise<void> {
+  const work = (async (): Promise<void> => {
+    const db = await openDatabase();
+    await new Promise<void>((resolve) => {
+      const del = db.transaction(STORE, 'readwrite').objectStore(STORE).delete(key);
+      del.onsuccess = () => resolve();
+      del.onerror = () => resolve();
+    });
+  })().catch(() => undefined);
+  await withTimeout(work, undefined);
 }
 
 export interface ExpertSessionState {
@@ -69,16 +205,11 @@ export interface ExpertSessionState {
   peekPublished(lobbyId: number): boolean;
   forget(lobbyId: number): void;
   /**
-   * Стереть ВСЁ разом — обязательно при смене аккаунта.
+   * Стереть ТОЛЬКО память вкладки.
    *
-   * Состояние живёт в замыкании модуля и переживает logout, потому что страница
-   * не перезагружается. Из-за этого ключ первого аккаунта оставался в памяти и
-   * подставлялся второму: `ensureKey` отдавал его как «свой», сервер видел на
-   * слоте чужой открытый ключ и отвечал отказом, а человек получал экран «ключ
-   * потерян» вместо обычного голосования.
-   *
-   * Это не только неудобство: приватный ключ одного аккаунта оказывался в
-   * контексте сессии другого. Смена личности обязана обнулять и его.
+   * Записи в IndexedDB не трогаются: они принадлежат конкретному аккаунту, и их
+   * стирание означало бы, что человек вернётся под своим же именем — и снова
+   * упрётся в «ключ потерян».
    */
   clearAll(): void;
 }
@@ -106,18 +237,29 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
     const inflight = get().generating[lobbyId];
     if (inflight !== undefined) return inflight;
 
-    const pending = generateExpertKeyPair()
-      .then((pair) => {
-        set((state) => ({ keys: { ...state.keys, [lobbyId]: pair } }));
-        return pair;
-      })
-      .finally(() => {
-        set((state) => {
-          const generating = { ...state.generating };
-          delete generating[lobbyId];
-          return { generating };
-        });
+    const record = recordKey(lobbyId);
+    const pending = (async (): Promise<ExpertKey> => {
+      // Сначала диск: после перезагрузки вкладки память пуста, но пара там уже
+      // лежит. Опубликованный серверу ключ и найденный здесь обязаны совпасть,
+      // иначе получился бы ровно тот самый тупик с «ключ потерян».
+      if (record !== null) {
+        const stored = await readStored(record);
+        if (stored !== undefined) {
+          set((state) => ({ keys: { ...state.keys, [lobbyId]: stored } }));
+          return stored;
+        }
+      }
+      const pair = await generateExpertKeyPair();
+      set((state) => ({ keys: { ...state.keys, [lobbyId]: pair } }));
+      if (record !== null) await writeStored(record, pair);
+      return pair;
+    })().finally(() => {
+      set((state) => {
+        const generating = { ...state.generating };
+        delete generating[lobbyId];
+        return { generating };
       });
+    });
 
     set((state) => ({ generating: { ...state.generating, [lobbyId]: pending } }));
     return pending;
@@ -138,9 +280,7 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
 
   /**
    * Фаза 2 обязана случиться ровно один раз на слот: повторная публикация `A_k`
-   * либо упрётся в серверный барьер, либо задвоит сумму столбца. Отметка живёт в
-   * том же замыкании модуля, что и `generating`, поэтому двойной эффект в
-   * StrictMode и перемонтирование видят один и тот же факт: уже опубликовано.
+   * либо упрётся в серверный барьер, либо задвоит сумму столбца.
    */
   markPublished(lobbyId) {
     assertLobbyId(lobbyId);
@@ -157,6 +297,12 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
   },
 
   forget(lobbyId) {
+    assertLobbyId(lobbyId);
+    // Забыть слот = больше никогда в него не возвращаться, поэтому запись
+    // удаляется по-настоящему. Иначе следующий заход подхватил бы тот же ключ,
+    // который человек только что счёл потерянным.
+    const record = recordKey(lobbyId);
+    if (record !== null) void deleteStored(record);
     set((state) => {
       const keys = { ...state.keys };
       const sealed = { ...state.sealed };
@@ -167,8 +313,7 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
       // заново решить, публиковать ли `A_k`, а не молча унаследовать прошлый ответ.
       delete published[lobbyId];
       // `generating` намеренно не трогаем: пока генерация в полёте, полёт — единственная
-      // защита от второй генерации для того же слота. Забросив его здесь, мы бы вернули
-      // ровно тот баг, о котором предупреждает комментарий выше в `ensureKey`.
+      // защита от второй генерации для того же слота.
       return { keys, sealed, published };
     });
   },

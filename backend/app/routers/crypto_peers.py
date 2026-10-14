@@ -163,10 +163,39 @@ async def publish_peer_key(
         raise _shape_error("public_key must be a non-empty base64 string")
     pool = get_pool()
     async with pool.acquire() as conn, conn.transaction():
-        await _my_slot(conn, lobby_id, user.id)
+        slot_index = await _my_slot(conn, lobby_id, user.id)
         stored = await conn.fetchval(_OWN_KEY_FOR_UPDATE_SQL, lobby_id, user.id)
         if stored is not None and str(stored) != key:
-            raise _state_conflict(_KEY_ALREADY_BOUND)
+            # Прежний приватный ключ не пережил перезагрузку вкладки, поэтому новый
+            # открытый ключ обязательно другой — и раньше это заканчивалось вечным
+            # отказом: страница «ключ потерян», кнопка сброса не помогает, потому что
+            # серверный ключ всё равно чужой.
+            #
+            # Подменить ключ МОЖНО ровно тогда, когда под старым никто ничего не
+            # зашифровал. Проверяются оба направления:
+            #   * ни один конверт не ОТПРАВЛЕН этим слотом — иначе его собственная
+            #     отправка останется зашифрованной под прежним ключом;
+            #   * ни один конверт не АДРЕСОВАН этому слоту — иначе чужие доли,
+            #     зашифрованные под прежним открытым ключом, осиротеют, и
+            #     `A_k` участника перестанет сходиться.
+            # Проверка только по отправленным (как было раньше) недостаточна: именно
+            # второй случай давал `recipient_slot is not one of` при смене ключа.
+            touched = await conn.fetchrow(
+                "SELECT"
+                " EXISTS (SELECT 1 FROM share_blobs"
+                "         WHERE lobby_id = $1 AND sender_slot = $2) AS sent,"
+                " EXISTS (SELECT 1 FROM share_blobs"
+                "         WHERE lobby_id = $1 AND recipient_slot = $2) AS addressed"
+                "  FROM lobby_participants WHERE id = ("
+                "    SELECT id FROM lobby_participants"
+                "     WHERE lobby_id = $1 AND slot_index = $2)",
+                lobby_id,
+                slot_index,
+            )
+            if touched is None or bool(touched["sent"]) or bool(touched["addressed"]):
+                raise _state_conflict(_KEY_ALREADY_BOUND)
+            await conn.execute(_BIND_KEY_SQL, lobby_id, user.id, key)
+            await conn.execute(_AUDIT_SQL, user.id, lobby_id, "publish_key")
         if stored is None:
             await conn.execute(_BIND_KEY_SQL, lobby_id, user.id, key)
             await conn.execute(_AUDIT_SQL, user.id, lobby_id, "publish_key")

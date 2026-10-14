@@ -175,36 +175,38 @@ export function usePeers(lobbyId: number, enabled: boolean): UsePeers {
         return;
       }
 
-      // Чужой ключ на моём слоте — не восстанавливаемый случай, а не повод
-      // перезаписать его своим: иначе исчезли бы конверты, уже отправленные
-      // другими под прежним ключом.
-      if (mine.public_key !== null && mine.public_key !== key.publicKey) {
-        setState({
-          peers: fetched.slots.map(toPeerSlot),
-          allPublicKeys: EMPTY_SESSION,
-          mySlot: fetched.my_slot,
-          missing: [],
-          keyConflict: true,
-          privateKey: key.privateKey,
-          loaded: true,
-          error: null,
-        });
-        return;
-      }
-
+// Ключ на моём слоте уже есть, но не мой. Это нормальный возврат после
+      // перезагрузки вкладки или смены аккаунта: приватный ключ не пережил
+      // страницу, поэтому новый открытый ключ другой. Раньше здесь сразу
+      // ставился `keyConflict`, и человек упирался в экран «ключ потерян» даже
+      // тогда, когда ещё НИЧЕГО не отправил и подменить ключ было безопасно.
+      //
+      // Теперь сначала пробуем опубликовать свой. Сервер откажет (409) ровно
+      // тогда, когда под прежним ключом уже есть отправленные или адресованные
+      // конверты — то есть когда подмена действительно необратима.
       let list: PeerList;
-      if (mine.public_key === null) {
+      if (mine.public_key === null || mine.public_key === key.publicKey) {
+        list = fetched;
+      } else {
         try {
           list = await publishPeerKey(lobbyId, { public_key: key.publicKey });
         } catch (error) {
-          // 409 — ключ уже записан (например, повторный mount): доверяем серверу.
           if (!(error instanceof ApiError) || error.status !== 409) throw error;
-          list = await fetchPeerList(lobbyId);
+          setState({
+            peers: fetched.slots.map(toPeerSlot),
+            allPublicKeys: EMPTY_SESSION,
+            mySlot: fetched.my_slot,
+            missing: [],
+            keyConflict: true,
+            privateKey: key.privateKey,
+            loaded: true,
+            error: null,
+          });
+          return;
         }
-        list = withOwnKey(list, fetched.my_slot, key.publicKey);
-      } else {
-        list = fetched;
       }
+
+list = withOwnKey(list, fetched.my_slot, key.publicKey);
 
       const peers = list.slots.map(toPeerSlot);
       const missing = peers.filter((peer) => peer.publicKey === null);
