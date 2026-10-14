@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
-import { acceptInvitation, declineInvitation } from '../api/lobbies';
+import { declineInvitation } from '../api/lobbies';
+import { acceptAndPublishKey } from '../utils/acceptInvitationFlow';
 import { describeError } from '../api/client';
 import { LobbyList } from '../components/Lobby/LobbyList';
 import { useAuthStore } from '../store/auth';
@@ -25,12 +26,18 @@ export function LobbiesPage(): JSX.Element {
     if (token !== null) void fetchLobbies();
   }, [token, fetchLobbies]);
 
-  /** Принять приглашение и сразу открыть страницу голосования. */
+  /**
+   * Принять приглашение и сразу опубликовать ключ слота.
+   *
+   * Раньше здесь вызывался только `acceptInvitation`, а ключ публиковался позже —
+   * уже на странице голосования. Из-за этого принявший приглашение оставался
+   * «не зашедшим» для барьера состава и все трое видели экран ожидания.
+   */
   async function accept(lobbyId: number): Promise<void> {
     setBusyId(lobbyId);
     setInviteError(null);
     try {
-      await acceptInvitation(lobbyId);
+      await acceptAndPublishKey(lobbyId);
       await fetchLobbies();
       navigate(`/lobbies/${lobbyId}/vote`);
     } catch (caught) {

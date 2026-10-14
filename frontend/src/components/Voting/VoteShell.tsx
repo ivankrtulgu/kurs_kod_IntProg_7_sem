@@ -109,10 +109,12 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
       allPublicKeys,
       privateKey,
     });
-    // Запоминаем **до** POST: сорванную отправку придётся повторить, а
-    // перезапечатывание дало бы другое разбиение секрета, и мой `A_k` сложился
-    // бы из долей разных разбиений.
-    useExpertSession.getState().rememberSealed(lobbyId, built.sealed);
+    // Запоминаем **до** POST и дожидаемся записи на диск: сорванную отправку
+    // придётся повторить, а перезапечатывание дало бы другое разбиение секрета, и
+    // мой `A_k` сложился бы из долей разных разбиений. Ожидание записи здесь же
+    // закрывает вторую дыру: без него переход между аккаунтами мог оборвать
+    // сохранение, и вернувшийся эксперт не смог бы досчитать свою сумму.
+    await useExpertSession.getState().rememberSealed(lobbyId, built.sealed);
     return built.sealed;
   }
 
@@ -142,6 +144,26 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
       setSealing(false);
     }
   }
+
+  /**
+ * * Возврат на страницу голосования после отправки фазы 1.
+   *
+   * Запечатанная доля теперь переживает закрытие вкладки (лежит в IndexedDB), но
+   * в состояние компонента её надо поднять заново — иначе фаза 2 не запустится и
+   * лобби останется незавершённым при полном «3 / 3». Восстановление выполняется
+   * один раз за монтирование, от этого и отсекает флаг.
+   */
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current) return;
+    restored.current = true;
+    void useExpertSession.getState().restoreSealed(lobbyId).then((stored) => {
+      if (stored === undefined) return;
+      // Факт приёма сервером восстанавливается идемпотентной отправкой тех же
+      // байтов: 200 — «не долетело», 409 — «уже принято».
+      if (uploadedAt === null) void submitPhaseOne();
+    });
+  }, [lobbyId]);
 
   /**
    * Возврат на страницу голосования после отправки фазы 1: запечатанный голос

@@ -77,8 +77,20 @@ export interface SealedVote {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const DB_NAME = 'smpc-expert-session';
-const DB_VERSION = 1;
+/**
+ * Версия обязана расти вместе с составом хранилищ.
+ *
+ * Здесь была ошибка, из-за которой фаза 2 не возобновлялась после закрытия
+ * вкладки: хранилище `sealed` добавили, а версию оставили `1`. У браузера, где
+ * база уже создана версией 1, открытие той же версии не запускает
+ * `onupgradeneeded`, поэтому `sealed` не появлялось, запись доли молча падала, и
+ * лобби навсегда оставалось с полным «3 / 3», но без итога. Ключи при этом
+ * переживали перезагрузку — `keypairs` существовало с самого начала.
+ */
+const DB_VERSION = 2;
 const STORE = 'keypairs';
+/** Запечатанные доли фазы 1. Отдельное хранилище, потому что структура другая. */
+const SEALED_STORE = 'sealed';
 
 /**
  * Идентификатор текущего пользователя.
@@ -144,10 +156,20 @@ function openDatabase(): Promise<IDBDatabase> {
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+      if (!db.objectStoreNames.contains(SEALED_STORE)) db.createObjectStore(SEALED_STORE);
+      console.info('[сессия] база обновлена до версии', DB_VERSION);
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error('IndexedDB недоступна'));
-    request.onblocked = () => reject(new Error('IndexedDB заблокирована другой вкладкой'));
+    request.onerror = () => {
+      console.error('[сессия] база не открылась:', request.error);
+      reject(request.error ?? new Error('IndexedDB недоступна'));
+    };
+    request.onblocked = () => {
+      // Обновление базы блокируется, если её держит ОТКРЫТАЯ старая вкладка.
+      // Это молчаливо ломает сохранение доли — поэтому кричим в консоль.
+      console.error('[сессия] ОБНОВЛЕНИЕ БАЗЫ ЗАБЛОКИРОВАНО. Закройте все вкладки приложения.');
+      reject(new Error('IndexedDB заблокирована другой вкладкой'));
+    };
   });
 }
 
@@ -190,6 +212,66 @@ async function deleteStored(key: string): Promise<void> {
   await withTimeout(work, undefined);
 }
 
+/**
+ * Запечатанная доля фазы 1, сохранённая на диск.
+ *
+ * Зачем: фаза 2 (расшифровка своего ящика и публикация суммы столбца) живёт в
+ * браузере эксперта. Закрыл вкладку или переключился на другого пользователя —
+ * фаза 2 не выполнилась, и лобби осталось незавершённым навсегда, хотя все трое
+ * отправили доли и счётчик показывал «3 / 3».
+ *
+ * Сохранив долю рядом с парой ключей, вернувшийся эксперт доделает фазу 2 сам:
+ * ключ и доля лежат на диске, а приватный ключ остаётся `extractable = false`,
+ * то есть читать его по-прежнему нельзя — можно только применить.
+ *
+ * Что это НЕ решает: если участник не вернётся никогда, его сумму столбца не
+ * посчитает никто. Расшифровать его ящик без него не способен и сервер.
+ */
+async function readSealed(key: string): Promise<SealedVote | undefined> {
+  const work = (async (): Promise<SealedVote | undefined> => {
+    const db = await openDatabase();
+    return new Promise<SealedVote | undefined>((resolve) => {
+      const get = db.transaction(SEALED_STORE, 'readonly').objectStore(SEALED_STORE).get(key);
+      get.onsuccess = () => resolve(get.result as SealedVote | undefined);
+      get.onerror = () => resolve(undefined);
+    });
+  })().catch(() => undefined);
+  return withTimeout(work, undefined);
+}
+
+async function writeSealed(key: string, value: SealedVote): Promise<void> {
+  const work = (async (): Promise<void> => {
+    const db = await openDatabase();
+    if (!db.objectStoreNames.contains(SEALED_STORE)) {
+      console.error(`[сессия] хранилища «${SEALED_STORE}» нет в базе — доля НЕ сохранена`);
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const put = db.transaction(SEALED_STORE, 'readwrite').objectStore(SEALED_STORE).put(value, key);
+      put.onsuccess = () => {
+        console.info(`[сессия] доля сохранена: ${key}`);
+        resolve();
+      };
+      put.onerror = () => reject(put.error ?? new Error('запись доли не удалась'));
+    });
+  })().catch((error: unknown) => {
+    console.error(`[сессия] доля НЕ сохранена (${key}):`, error);
+  });
+  await withTimeout(work, undefined);
+}
+
+async function deleteSealed(key: string): Promise<void> {
+  const work = (async (): Promise<void> => {
+    const db = await openDatabase();
+    await new Promise<void>((resolve) => {
+      const del = db.transaction(SEALED_STORE, 'readwrite').objectStore(SEALED_STORE).delete(key);
+      del.onsuccess = () => resolve();
+      del.onerror = () => resolve();
+    });
+  })().catch(() => undefined);
+  await withTimeout(work, undefined);
+}
+
 export interface ExpertSessionState {
   keys: Record<number, ExpertKey>;
   sealed: Record<number, SealedVote>;
@@ -199,8 +281,16 @@ export interface ExpertSessionState {
   generating: Record<number, Promise<ExpertKey>>;
   ensureKey(lobbyId: number): Promise<ExpertKey>;
   peekKey(lobbyId: number): ExpertKey | undefined;
-  rememberSealed(lobbyId: number, sealed: SealedVote): void;
+  /**
+   * Возвращает промис, а не «выстрелил и забыл»: доля обязана оказаться на
+   * диске ДО ухода со страницы. Иначе переключение аккаунта или закрытие
+   * вкладки обрывает запись, и вернувшийся эксперт не может досчитать свой `A_k`
+   * — лобби навсегда остаётся с полным «3 / 3» и ответами «1 из 3».
+   */
+  rememberSealed(lobbyId: number, sealed: SealedVote): Promise<void>;
   peekSealed(lobbyId: number): SealedVote | undefined;
+  /** Поднять сохранённую долю с диска — нужно для возобновления фазы 2. */
+  restoreSealed(lobbyId: number): Promise<SealedVote | undefined>;
   markPublished(lobbyId: number): void;
   peekPublished(lobbyId: number): boolean;
   forget(lobbyId: number): void;
@@ -269,9 +359,31 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
     return get().keys[lobbyId];
   },
 
-  rememberSealed(lobbyId, sealed) {
+  async rememberSealed(lobbyId, sealed) {
     assertLobbyId(lobbyId);
     set((state) => ({ sealed: { ...state.sealed, [lobbyId]: sealed } }));
+    // Запись ДОЖИДАЕТСЯ завершения: см. комментарий в интерфейсе.
+    const record = recordKey(lobbyId);
+    if (record !== null) await writeSealed(record, sealed);
+  },
+
+  async restoreSealed(lobbyId) {
+    assertLobbyId(lobbyId);
+    const present = get().sealed[lobbyId];
+    if (present !== undefined) return present;
+    const record = recordKey(lobbyId);
+    if (record === null) {
+      console.warn('[сессия] идентификатор аккаунта неизвестен — доля не поднята');
+      return undefined;
+    }
+    const stored = await readSealed(record);
+    if (stored === undefined) {
+      console.warn(`[сессия] доли на диске нет: ${record}`);
+      return undefined;
+    }
+    console.info(`[сессия] доля поднята с диска: ${record}`);
+    set((state) => ({ sealed: { ...state.sealed, [lobbyId]: stored } }));
+    return stored;
   },
 
   peekSealed(lobbyId) {
@@ -302,7 +414,10 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
     // удаляется по-настоящему. Иначе следующий заход подхватил бы тот же ключ,
     // который человек только что счёл потерянным.
     const record = recordKey(lobbyId);
-    if (record !== null) void deleteStored(record);
+    if (record !== null) {
+      void deleteStored(record);
+      void deleteSealed(record);
+    }
     set((state) => {
       const keys = { ...state.keys };
       const sealed = { ...state.sealed };

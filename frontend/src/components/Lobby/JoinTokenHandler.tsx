@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { joinLobby } from '../../api/lobbies';
+import { acceptAndPublishKey } from '../../utils/acceptInvitationFlow';
 import { useMutation } from '../../hooks/useApi';
 import { useLobbiesStore } from '../../store/lobbies';
 
@@ -41,6 +42,11 @@ export function JoinTokenHandler({
         setMessage('Не удалось активировать приглашение. Возможно, токен уже использован.');
         return;
       }
+            // Ключ публикуется сразу после принятия, здесь же: ссылка-приглашение всё
+      // равно открыта в браузере. Раньше ключ ждал открытия страницы голосования,
+      // и человек, честно принявший приглашение по ссылке, числился «не
+      // зашедшим» — барьер состава не мог закрыться.
+      await acceptAndPublishKey(result.lobby_id);
       // Список лобби уже содержит сессию — обновляем его перед редиректом.
       await fetchLobby(result.lobby_id);
       navigate(`/lobbies/${result.lobby_id}`, { replace: true });
