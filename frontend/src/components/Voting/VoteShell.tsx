@@ -122,21 +122,22 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
   async function sealNow(): Promise<SealedVote | null> {
     const { mySlot, privateKey, peers: roster, allPublicKeys, ready } = peers;
     if (!ready || mySlot === null || privateKey === null) return null;
-    const built = await sealVote({
-      draft,
-      withTies,
-      mySlot,
-      peers: roster,
-      allPublicKeys,
-      privateKey,
+    // Запечатывание идёт через `sealOnce` — единое на слот. Он же дожидается
+    // записи доли на диск **до** POST: сорванную отправку придётся повторить, а
+    // перезапечатывание дало бы другое разбиение секрета, и мой `A_k` сложился бы
+    // из долей разных разбиений. Заодно это исключает гонку с фоновым
+    // дозавершителем, который мог запечатать ту же лобби в другой вкладке.
+    return useExpertSession.getState().sealOnce(lobbyId, async () => {
+      const built = await sealVote({
+        draft,
+        withTies,
+        mySlot,
+        peers: roster,
+        allPublicKeys,
+        privateKey,
+      });
+      return built.sealed;
     });
-    // Запоминаем **до** POST и дожидаемся записи на диск: сорванную отправку
-    // придётся повторить, а перезапечатывание дало бы другое разбиение секрета, и
-    // мой `A_k` сложился бы из долей разных разбиений. Ожидание записи здесь же
-    // закрывает вторую дыру: без него переход между аккаунтами мог оборвать
-    // сохранение, и вернувшийся эксперт не смог бы досчитать свою сумму.
-    await useExpertSession.getState().rememberSealed(lobbyId, built.sealed);
-    return built.sealed;
   }
 
   async function submitPhaseOne(): Promise<void> {

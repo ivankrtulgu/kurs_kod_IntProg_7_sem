@@ -360,8 +360,26 @@ export interface ExpertSessionState {
   published: Record<number, true>;
   /** Полёты `generateExpertKeyPair`, чтобы параллельные вызовы не разошлись. */
   generating: Record<number, Promise<ExpertKey>>;
+  /**
+   * Полёты запечатывания. Один и тот же слот может запечатать сразу несколько
+   * независимых путей: экран голосования и фоновый дозавершитель. Без единого
+   * полёта каждый сделал бы своё разбиение секрета, и `A_k` сошёлся бы из долей
+   * РАЗНЫХ разбиений — то есть дал бы неверный итог молча.
+   */
+  sealing: Record<number, Promise<SealedVote>>;
   ensureKey(lobbyId: number): Promise<ExpertKey>;
   peekKey(lobbyId: number): ExpertKey | undefined;
+  /**
+   * Запечатать голос ровно один раз на слот, независимо от числа вызывающих.
+   *
+   * Если доля уже запечатана (память или диск) — возвращается она же, а `factory`
+   * не вызывается вовсе. Пока завод в полёте, все последующие вызовы получают его
+   * промис. Это и есть гарантия корректности: повторная отправка обязана уйти тем
+   * же разбиением секрета, иначе сервер сложит несопоставимые доли.
+   *
+   * Запись на диск ДОЖИДАЕТСЯ завершения — та же причина, что у `rememberSealed`.
+   */
+  sealOnce(lobbyId: number, factory: () => Promise<SealedVote>): Promise<SealedVote>;
   /**
    * Возвращает промис, а не «выстрелил и забыл»: доля обязана оказаться на
    * диске ДО ухода со страницы. Иначе переключение аккаунта или закрытие
@@ -407,6 +425,7 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
   drafts: {},
   published: {},
   generating: {},
+  sealing: {},
 
   async ensureKey(lobbyId) {
     assertLobbyId(lobbyId);
@@ -481,6 +500,34 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
     return get().sealed[lobbyId];
   },
 
+  async sealOnce(lobbyId, factory) {
+    assertLobbyId(lobbyId);
+    const ready = get().sealed[lobbyId];
+    if (ready !== undefined) return ready;
+
+    const inflight = get().sealing[lobbyId];
+    if (inflight !== undefined) return inflight;
+
+    // Запись фиксируется ДО запуска завода: смена аккаунта в момент запечатывания
+    // не должна увести долю в чужую запись — `recordKey` читает текущего пользователя.
+    const record = recordKey(lobbyId);
+    const pending = (async (): Promise<SealedVote> => {
+      const sealed = await factory();
+      set((state) => ({ sealed: { ...state.sealed, [lobbyId]: sealed } }));
+      if (record !== null) await writeSealed(record, sealed);
+      return sealed;
+    })().finally(() => {
+      set((state) => {
+        const sealing = { ...state.sealing };
+        delete sealing[lobbyId];
+        return { sealing };
+      });
+    });
+
+    set((state) => ({ sealing: { ...state.sealing, [lobbyId]: pending } }));
+    return pending;
+  },
+
   async rememberDraft(lobbyId, draft) {
     assertLobbyId(lobbyId);
     set((state) => ({ drafts: { ...state.drafts, [lobbyId]: draft } }));
@@ -532,7 +579,7 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
   },
 
   clearAll() {
-    set({ keys: {}, sealed: {}, drafts: {}, published: {}, generating: {} });
+    set({ keys: {}, sealed: {}, drafts: {}, published: {}, generating: {}, sealing: {} });
   },
 
   forget(lobbyId) {
@@ -563,3 +610,48 @@ export const useExpertSession = create<ExpertSessionState>()((set, get) => ({
     });
   },
 }));
+
+/**
+ * Все ключи записей одного хранилища. Нужны ровно затем, чтобы найти лобби, в
+ * которых у этого аккаунта осталась незавершённая работа.
+ *
+ * Ошибка и таймаут одинаково дают пустой список: «не смог прочитать» обязано
+ * значить «нечего дожимать», а не «урони фон». Поэтому фон никогда не шумит
+ * ошибками в интерфейс.
+ */
+async function readStoreKeys(store: string): Promise<string[]> {
+  const work = (async (): Promise<string[]> => {
+    const db = await openDatabase();
+    if (!db.objectStoreNames.contains(store)) return [];
+    return new Promise<string[]>((resolve) => {
+      const request = db.transaction(store, 'readonly').objectStore(store).getAllKeys();
+      request.onsuccess = () => resolve(request.result.map((key) => String(key)));
+      request.onerror = () => resolve([]);
+    });
+  })().catch(() => []);
+  return withTimeout(work, []);
+}
+
+/**
+ * Лобби, в которых у текущего аккаунта осталась незавершённая работа: лежит либо
+ * черновик, либо запечатанная доля.
+ *
+ * Это и есть весь «куда смотреть» фонового дозавершителя. Лобби, куда человек ещё
+ * не заходил, сюда не попадают вовсе, поэтому ни одного лишнего запроса и ни одной
+ * лишней публикации не происходит.
+ */
+export async function listPendingLobbies(): Promise<number[]> {
+  if (sessionUserId === null) return [];
+  const prefix = `${String(sessionUserId)}:`;
+  const keys = [
+    ...(await readStoreKeys(SEALED_STORE)),
+    ...(await readStoreKeys(DRAFTS_STORE)),
+  ];
+  const ids = new Set<number>();
+  for (const key of keys) {
+    if (!key.startsWith(prefix)) continue;
+    const lobbyId = Number(key.slice(prefix.length));
+    if (Number.isInteger(lobbyId) && lobbyId >= 0) ids.add(lobbyId);
+  }
+  return [...ids];
+}

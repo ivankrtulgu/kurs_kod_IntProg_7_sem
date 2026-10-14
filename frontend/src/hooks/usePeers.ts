@@ -100,12 +100,12 @@ export interface UsePeers {
   reload: () => void;
 }
 
-function toPeerSlot(slot: PeerSlotInfo): PeerSlot {
+export function toPeerSlot(slot: PeerSlotInfo): PeerSlot {
   return { slotIndex: slot.slot_index, publicKey: slot.public_key, username: slot.username };
 }
 
 /** Свой ключ, известный наверняка, подставляется поверх ответа сервера. */
-function withOwnKey(list: PeerList, mySlot: number, publicKey: string): PeerList {
+export function withOwnKey(list: PeerList, mySlot: number, publicKey: string): PeerList {
   return {
     ...list,
     slots: list.slots.map((slot) =>

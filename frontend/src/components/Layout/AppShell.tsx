@@ -2,12 +2,18 @@ import { useEffect } from 'react';
 import { Outlet } from 'react-router-dom';
 
 import { Nav } from './Nav';
+import { useBackgroundFinisher } from '../../hooks/useBackgroundFinisher';
 import { useAuthStore } from '../../store/auth';
 
 export function AppShell(): JSX.Element {
   const token = useAuthStore((state) => state.token);
   const verify = useAuthStore((state) => state.verify);
   const verified = useAuthStore((state) => state.verified);
+
+  // Фоновое дожатие незавершённых голосований живёт здесь, а не на странице
+  // голосования: эксперт, ушедший в лобби или перезагрузивший вкладку, всё равно
+  // доводит своё участие до итога.
+  useBackgroundFinisher();
 
   useEffect(() => {
     // Токен из localStorage мог истечь: одна проверка `GET /auth/me` на сеанс.
