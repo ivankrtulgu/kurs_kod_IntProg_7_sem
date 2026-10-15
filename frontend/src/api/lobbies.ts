@@ -6,7 +6,7 @@ import type {
   LobbyDetail,
   LobbySummary,
 } from '../types';
-import { apiNoContent, apiRequest } from './client';
+import { apiNoContent, apiRequest, type RelayAuth } from './client';
 
 /** §5.2 `GET /lobbies` → лобби, где пользователь owner или участник. */
 export function listLobbies(): Promise<LobbySummary[]> {
@@ -18,9 +18,13 @@ export function createLobby(request: CreateLobbyRequest): Promise<LobbyDetail> {
   return apiRequest<LobbyDetail>('/lobbies', { method: 'POST', body: request });
 }
 
-/** §5.2 `GET /lobbies/{id}` → 200 LobbyDetail | 403 (не owner и не участник). */
-export function getLobby(lobbyId: number): Promise<LobbyDetail> {
-  return apiRequest<LobbyDetail>(`/lobbies/${lobbyId}`);
+/**
+ * §5.2 `GET /lobbies/{id}` → 200 LobbyDetail | 403 (не owner и не участник).
+ *
+ * `auth` задаётся фоновым дозавершителем при работе за другой аккаунт браузера.
+ */
+export function getLobby(lobbyId: number, auth?: RelayAuth): Promise<LobbyDetail> {
+  return apiRequest<LobbyDetail>(`/lobbies/${lobbyId}`, auth === undefined ? {} : { auth });
 }
 
 /** §5.2 `POST /lobbies/{id}/invite` → 200 Invitation[] (только owner, лобби active). */

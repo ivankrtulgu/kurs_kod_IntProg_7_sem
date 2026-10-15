@@ -46,6 +46,7 @@ import type { PeerSlot } from '../smpc/protocol';
 import { deriveSessionKeys, EMPTY_SESSION, type SessionKeys } from '../smpc/voteContext';
 import { useExpertSession } from '../store/expertSession';
 import type { PeerList, PeerSlotInfo } from '../types';
+import { nudgeFinisher } from '../utils/finishBus';
 import { useInterval } from './useInterval';
 
 /** Опорос: если WS молчит или не доставлен, список всё равно должен обновляться. */
@@ -257,6 +258,14 @@ export function usePeers(lobbyId: number, enabled: boolean): UsePeers {
   }, [enabled, load, nonce]);
 
   const ready = state.loaded && !state.keyConflict && state.missing.length === 0;
+
+  // Состав слотов только что закрылся: у фонового дозавершителя впервые появилась
+  // возможность дослать отложенные строки. Будим его сразу, не дожидаясь тика
+  // таймера (у «последнего зашедшего» это единственный шанс отправить за других).
+  // Работа идемпотентна и идёт под замком, поэтому лишний пинок безвреден.
+  useEffect(() => {
+    if (ready) nudgeFinisher();
+  }, [ready]);
 
   // Пока ключи не все собраны, GET — единственный источник правды, поэтому
   // опрос не отключаем никогда; `reload` даёт и кнопку «обновить» руками.

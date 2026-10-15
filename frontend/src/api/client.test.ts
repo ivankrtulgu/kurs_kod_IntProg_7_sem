@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { apiNoContent, apiRequest } from './client';
+import {
+  apiNoContent,
+  apiRequest,
+  setTokenProvider,
+  setUnauthorizedHandler,
+} from './client';
 
 /**
  * The `204` / `null` collision.
@@ -17,6 +22,8 @@ import { apiNoContent, apiRequest } from './client';
  */
 afterEach(() => {
   vi.unstubAllGlobals();
+  setTokenProvider(() => null);
+  setUnauthorizedHandler(() => undefined);
 });
 
 function stubFetch(status: number, body = ''): void {
@@ -59,5 +66,42 @@ describe('apiNoContent', () => {
     await apiNoContent('/friend-requests/3', { method: 'POST' });
     const [, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
     expect(init.method).toBe('DELETE');
+  });
+});
+
+/**
+ * `auth` — запрос от имени конкретного аккаунта, а не «того, кто сейчас вошёл».
+ *
+ * Это опора фонового дозавершителя: он отправляет строку за аккаунт, который не
+ * активен, и берёт токен из хранилища, а не из текущей сессии. Два свойства здесь
+ * обязательны: токен подставляется ИМЕННО из `auth`, и 401 такого запроса НЕ
+ * роняет открытую сессию (иначе устаревший чужой токен выкинул бы человека из его
+ * собственной вкладки).
+ */
+describe('apiRequest with explicit auth', () => {
+  it('uses the explicit token instead of the session token', async () => {
+    setTokenProvider(() => 'session-token');
+    stubFetch(200, '{}');
+    await apiRequest('/lobbies/1', { auth: { token: 'stored-token' } });
+    const [, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer stored-token' });
+  });
+
+  it('does NOT reset the session when an explicit-auth request gets a 401', async () => {
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    stubFetch(401, JSON.stringify({ detail: 'token expired' }));
+    await expect(
+      apiRequest('/lobbies/1', { auth: { token: 'stale-token' } }),
+    ).rejects.toThrow();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it('still resets the session on a 401 for a normal session request', async () => {
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    stubFetch(401, JSON.stringify({ detail: 'token expired' }));
+    await expect(apiRequest('/lobbies/1')).rejects.toThrow();
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 });

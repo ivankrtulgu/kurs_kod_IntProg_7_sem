@@ -17,7 +17,7 @@ import type {
   SubmitSharesRequest,
   SubmitSharesResponse,
 } from '../types';
-import { apiRequest } from './client';
+import { apiRequest, type RelayAuth } from './client';
 
 /**
  * Публикация своего открытого ключа. Путь — единственное место, где пришлось
@@ -36,9 +36,19 @@ export interface PublishPeerKeyRequest {
 /** Ответ на публикацию ключа: сервер возвращает актуальный справочник. */
 export type PublishPeerKeyResponse = PeerList;
 
-/** §5.3 `GET /lobbies/{id}/crypto/peers` → справочник слотов и открытых ключей. */
-export function fetchPeerList(lobbyId: number, signal?: AbortSignal): Promise<PeerList> {
-  return apiRequest<PeerList>(PEER_KEY_PATH(lobbyId), signal ? { signal } : {});
+/**
+ * §5.3 `GET /lobbies/{id}/crypto/peers` → справочник слотов и открытых ключей.
+ *
+ * `auth` задаёт фоновый дозавершитель, работая за другой аккаунт браузера.
+ */
+export function fetchPeerList(
+  lobbyId: number,
+  options: { signal?: AbortSignal; auth?: RelayAuth } = {},
+): Promise<PeerList> {
+  return apiRequest<PeerList>(PEER_KEY_PATH(lobbyId), {
+    signal: options.signal,
+    auth: options.auth,
+  });
 }
 
 /**
@@ -48,10 +58,12 @@ export function fetchPeerList(lobbyId: number, signal?: AbortSignal): Promise<Pe
 export function publishPeerKey(
   lobbyId: number,
   request: PublishPeerKeyRequest,
+  auth?: RelayAuth,
 ): Promise<PublishPeerKeyResponse> {
   return apiRequest<PublishPeerKeyResponse>(PEER_KEY_PATH(lobbyId), {
     method: 'POST',
     body: request,
+    ...(auth === undefined ? {} : { auth }),
   });
 }
 
@@ -64,9 +76,11 @@ export function publishPeerKey(
 export function submitShares(
   lobbyId: number,
   request: SubmitSharesRequest,
+  auth?: RelayAuth,
 ): Promise<SubmitSharesResponse> {
   return apiRequest<SubmitSharesResponse>(`/lobbies/${lobbyId}/submit-shares`, {
     method: 'POST',
     body: request,
+    ...(auth === undefined ? {} : { auth }),
   });
 }

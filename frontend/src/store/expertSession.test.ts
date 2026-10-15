@@ -13,7 +13,12 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { setSessionUserId, useExpertSession, type SealedVote } from './expertSession';
+import {
+  parseRecordKey,
+  setSessionUserId,
+  useExpertSession,
+  type SealedVote,
+} from './expertSession';
 
 function fakeVote(tag: number): SealedVote {
   return {
@@ -68,5 +73,35 @@ describe('sealOnce — единое запечатывание на слот', (
     store.clearAll();
     const again = await store.sealOnce(5, async () => fakeVote(9));
     expect(again.maskedValues).toEqual([9]);
+  });
+});
+
+/**
+ * `parseRecordKey` — разбор ключа `<userId>:<lobbyId>`.
+ *
+ * Фоновый дозавершитель перебирает ВСЕ ключи хранилища, включая, возможно,
+ * оставленные чужим кодом на том же origin. Одна битая запись обязана тихо
+ * пропускаться, а не ронять проход. Отдельная ловушка — `Number('') === 0`:
+ * ключ `5:` притворился бы лобби с идентификатором ноль.
+ */
+describe('parseRecordKey', () => {
+  it('разбирает корректный ключ на обе половины', () => {
+    expect(parseRecordKey('7:100')).toEqual({ userId: 7, lobbyId: 100 });
+    expect(parseRecordKey('0:0')).toEqual({ userId: 0, lobbyId: 0 });
+  });
+
+  it('отвергает ключи без разделителя или с пустой половиной', () => {
+    expect(parseRecordKey('abc')).toBeNull();
+    expect(parseRecordKey('')).toBeNull();
+    expect(parseRecordKey(':5')).toBeNull();
+    expect(parseRecordKey('5:')).toBeNull();
+  });
+
+  it('отвергает нечисловые, отрицательные и дробные половины', () => {
+    expect(parseRecordKey('x:5')).toBeNull();
+    expect(parseRecordKey('5:y')).toBeNull();
+    expect(parseRecordKey('-1:5')).toBeNull();
+    expect(parseRecordKey('5:1.5')).toBeNull();
+    expect(parseRecordKey('7::5')).toBeNull();
   });
 });

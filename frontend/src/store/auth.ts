@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 
 import { login as loginRequest, me, register as registerRequest } from '../api/auth';
 import { describeError, setTokenProvider, setUnauthorizedHandler } from '../api/client';
+import { rememberAccountToken } from './accountVault';
 import { useExpertSession, setSessionUserId } from './expertSession';
 import { useLobbiesStore } from './lobbies';
 import type { AuthUser } from '../types';
@@ -30,6 +31,25 @@ function clearSession(): void {
   useAuthStore.setState({ token: null, user: null, verified: true, error: null });
 }
 
+/**
+ * Отдать токен вошедшего аккаунта в хранилище `store/accountVault`.
+ *
+ * Зачем: фоновый дозавершитель обязан уметь отправить строку за аккаунт, который
+ * прямо сейчас НЕ активен (см. `finishLobbyForAccount`), а для POST нужен его
+ * токен. Без этого вкладка с тремя последовательными входами застревала бы на
+ * «1 / 3».
+ *
+ * Best-effort: сохранение вспомогательное, и его сбой не имеет права ломать вход.
+ */
+function vaultSession(state: Pick<AuthState, 'token' | 'user'>): void {
+  if (state.token === null || state.user === null) return;
+  void rememberAccountToken({
+    userId: state.user.id,
+    username: state.user.username,
+    token: state.token,
+  }).catch(() => undefined);
+}
+
 export const useAuthStore = create<AuthState>()(
   persist(
     (set, get) => ({
@@ -50,6 +70,7 @@ export const useAuthStore = create<AuthState>()(
             pending: false,
             error: null,
           });
+          vaultSession(get());
           return true;
         } catch (error) {
           set({ pending: false, error: describeError(error) });
@@ -78,6 +99,7 @@ export const useAuthStore = create<AuthState>()(
             pending: false,
             error: null,
           });
+          vaultSession(get());
           return true;
         } catch (error) {
           set({ pending: false, error: describeError(error) });
@@ -98,6 +120,8 @@ export const useAuthStore = create<AuthState>()(
         try {
           const user = await me();
           set({ user, verified: true, error: null });
+          // Токен мог пережить перезагрузку, а хранилище — нет: досылаем и здесь.
+          vaultSession(get());
         } catch (error) {
           // 401 уже сбросил сессию через unauthorizedHandler; иначе — показываем текст.
           if (get().token !== null) set({ error: describeError(error) });
@@ -139,6 +163,13 @@ setUnauthorizedHandler(() => {
  * отправил и подменить ключ было безопасно.
  */
 setSessionUserId(useAuthStore.getState().user?.id ?? null);
+
+/**
+ * Аккаунт, оживший из localStorage после перезагрузки, тоже должен попасть в
+ * хранилище: иначе фон смог бы дожать только за него, но не за тех, кем вошли
+ * раньше в этой вкладке. Повторная запись безвредна.
+ */
+vaultSession(useAuthStore.getState());
 
 /**
  * Подписка вызывается на КАЖДОЕ изменение состояния, а оно меняется часто:

@@ -35,6 +35,7 @@ import { publishPeerKey } from '../api/voting';
 import { acceptInvitation } from '../api/lobbies';
 import { ApiError } from '../api/client';
 import { useExpertSession } from '../store/expertSession';
+import { nudgeFinisher } from './finishBus';
 
 /**
  * Принять приглашение и опубликовать ключ.
@@ -55,4 +56,8 @@ export async function acceptAndPublishKey(lobbyId: number): Promise<void> {
   }
   const key = await useExpertSession.getState().ensureKey(lobbyId);
   await publishPeerKey(lobbyId, { public_key: key.publicKey });
+  // Мой ключ опубликован — возможно, именно его не хватало для закрытия состава.
+  // Будим дозавершитель: если это был последний слот, отложенные строки поедут
+  // немедленно, а не по таймеру.
+  nudgeFinisher();
 }

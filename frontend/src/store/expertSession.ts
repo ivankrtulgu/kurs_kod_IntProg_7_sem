@@ -633,3 +633,109 @@ export async function listPendingLobbies(): Promise<number[]> {
   }
   return [...ids];
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Работа ОТ ИМЕНИ КОНКРЕТНОГО АККАУНТА
+//
+// Обычному коду эти функции не нужны: он работает за «того, кто сейчас вошёл», и
+// ему хватает стора выше. Они существуют ровно для фонового дозавершителя: тому
+// приходится поднимать черновик и пару ключей аккаунта, который прямо сейчас НЕ
+// активен, и отправлять его маскированную строку с его токеном.
+//
+// Разделение то же, что и везде: модуль ничего не знает про токены и аккаунты.
+// Наружу отданы голые операции с диском по явному `userId`, а как этим
+// распорядиться — решает вызывающий.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Идентификатор записи для явного аккаунта. Зеркало `recordKey` без сессии. */
+export function recordKeyFor(userId: number, lobbyId: number): string {
+  return `${String(userId)}:${String(lobbyId)}`;
+}
+
+/**
+ * Разобрать ключ записи `<userId>:<lobbyId>`.
+ *
+ * Обе половины обязаны быть целыми неотрицательными числами: в хранилище лежат
+ * только такие ключи, и всё прочее — мусор от чужого кода на том же origin.
+ * Возвращает `null`, а не бросает: разбор идёт в фоне, и одна битая запись не
+ * должна останавливать отправку остальных.
+ */
+export function parseRecordKey(key: string): { userId: number; lobbyId: number } | null {
+  const separator = key.indexOf(':', 1);
+  if (separator <= 0) return null;
+  const left = key.slice(0, separator);
+  const right = key.slice(separator + 1);
+  // Только цифры и ничего больше: `Number('')` дало бы `0`, и ключ вида `5:`
+  // притворился бы лобби с идентификатором ноль.
+  if (!/^\d+$/.test(left) || !/^\d+$/.test(right)) return null;
+  const userId = Number(left);
+  const lobbyId = Number(right);
+  if (!Number.isSafeInteger(userId) || !Number.isSafeInteger(lobbyId)) return null;
+  return { userId, lobbyId };
+}
+
+/** Пара ключей слота конкретного аккаунта; `undefined`, если её нет. */
+export function readKeyForUser(userId: number, lobbyId: number): Promise<ExpertKey | undefined> {
+  return readStored(recordKeyFor(userId, lobbyId));
+}
+
+/** Запечатанная строка конкретного аккаунта; `undefined`, если её нет. */
+export function readSealedForUser(userId: number, lobbyId: number): Promise<SealedVote | undefined> {
+  return readSealed(recordKeyFor(userId, lobbyId));
+}
+
+/**
+ * Сохранить замаскированную строку за конкретным аккаунтом.
+ *
+ * Дожидается записи: строка обязана оказаться на диске ДО того, как фон перейдёт к
+ * следующему аккаунту или вкладку закроют. Иначе строка, собранная «за того, кто
+ * не в сети», пропала бы вместе с вкладкой, и слот остался бы неотданным навсегда.
+ */
+export function writeSealedForUser(
+  userId: number,
+  lobbyId: number,
+  sealed: SealedVote,
+): Promise<void> {
+  return writeSealed(recordKeyFor(userId, lobbyId), sealed);
+}
+
+/** Стереть запечатанную строку аккаунта — после успешного `submit`. */
+export function deleteSealedForUser(userId: number, lobbyId: number): Promise<void> {
+  return deleteSealed(recordKeyFor(userId, lobbyId));
+}
+
+/** Черновик конкретного аккаунта; `undefined`, если его нет. */
+export function readDraftForUser(userId: number, lobbyId: number): Promise<VoteDraft | undefined> {
+  return readDraft(recordKeyFor(userId, lobbyId));
+}
+
+/** Стереть черновик аккаунта — после того, как его строка реально ушла. */
+export function deleteDraftForUser(userId: number, lobbyId: number): Promise<void> {
+  return deleteDraft(recordKeyFor(userId, lobbyId));
+}
+
+/**
+ * Вся незавершённая работа на диске — по ВСЕМ аккаунтам сразу, а не только по
+ * текущему.
+ *
+ * Это сердце мульти-аккаунтного дозавершения: эксперт, проголосовавший тремя
+ * аккаунтами подряд в одной вкладке, оставляет три черновика под тремя разными
+ * `userId`, и последний вошедший должен дожать все три, не заставляя заходить под
+ * каждым заново.
+ *
+ * Возвращаются пары, а не лобби: один и тот же аккаунт встречается один раз на
+ * лобби, а разные аккаунты — врозь, потому что отправлять надо от имени каждого.
+ */
+export async function listPendingWork(): Promise<{ userId: number; lobbyId: number }[]> {
+  const keys = [
+    ...(await readStoreKeys(SEALED_STORE)),
+    ...(await readStoreKeys(DRAFTS_STORE)),
+  ];
+  const unique = new Map<string, { userId: number; lobbyId: number }>();
+  for (const key of keys) {
+    const parsed = parseRecordKey(key);
+    if (parsed === null) continue;
+    unique.set(key, parsed);
+  }
+  return [...unique.values()];
+}

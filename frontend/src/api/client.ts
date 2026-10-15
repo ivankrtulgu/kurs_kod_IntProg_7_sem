@@ -40,6 +40,23 @@ export class ApiError extends Error {
 export const NETWORK_ERROR_STATUS = 0;
 
 /**
+ * Аутентификация запроса от имени конкретного аккаунта, а не «того, кто сейчас
+ * вошёл».
+ *
+ * Нужна фоновому дозавершителю: он отправляет замаскированные строки за все
+ * аккаунты, которыми в этом браузере логинились (см. `store/accountVault`), в том
+ * числе когда ни один из них не активен. Без явного токена отправить чужую строку
+ * нельзя: сервер кладёт строку в слот того, кем аутентифицирован запрос.
+ *
+ * `isolate` (внутри `apiRequest`) отделяет такие запросы от глобальной сессии:
+ * истёкший или чужой токен из хранилища не должен ронять текущий вход через общий
+ * обработчик 401.
+ */
+export interface RelayAuth {
+  readonly token: string;
+}
+
+/**
  * Контракт §5: nginx (docker-compose) и Vite-dev-proxy отдают бэкенд под `/api`.
  * Переопределяется `VITE_API_BASE_URL`.
  */
@@ -71,6 +88,12 @@ interface RequestOptions {
   body?: unknown;
   query?: Record<string, string | number | boolean | undefined>;
   signal?: AbortSignal;
+  /**
+   * Явный аккаунт запроса. Задан — берётся его токен, а глобальный обработчик 401
+   * не трогается (`isolate`). Не задан — как раньше: токен из `tokenProvider` и
+   * сброс сессии при 401.
+   */
+  auth?: RelayAuth;
 }
 
 function buildUrl(path: string, query: RequestOptions['query']): string {
@@ -151,8 +174,9 @@ async function readBody(response: Response): Promise<unknown> {
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, query, signal } = options;
-  const token = tokenProvider();
+  const { method = 'GET', body, query, signal, auth } = options;
+  const token = auth?.token ?? tokenProvider();
+  const isolated = auth !== undefined;
 
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (token !== null && token !== '') headers['Authorization'] = `Bearer ${token}`;
@@ -175,7 +199,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   if (!response.ok) {
     const message = extractMessage(response.status, payload);
-    if (response.status === 401) unauthorizedHandler();
+    // Изолированный запрос (чужой аккаунт из хранилища) не роняет текущий вход:
+    // его 401 — проблема только той строки, а не открытой сессии.
+    if (response.status === 401 && !isolated) unauthorizedHandler();
     throw new ApiError(response.status, message, payload);
   }
 
