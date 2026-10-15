@@ -128,7 +128,7 @@ export function expertAt(ring: readonly TestExpert[], slot: number): TestExpert 
   return found;
 }
 
-/** `ring` в виде слотов, которые понимает `buildEncryptedShares`. */
+/** `ring` в виде слотов, которые понимает `buildMaskedVote`. */
 export function peersFromRing(ring: readonly TestExpert[]): PeerSlot[] {
   return ring.map((expert) => ({
     slotIndex: expert.slotIndex,

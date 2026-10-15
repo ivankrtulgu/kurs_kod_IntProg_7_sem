@@ -1,9 +1,10 @@
 """Results: the computation trigger (section 5.3) plus /results and /audit.
 
-The input to every computation here is ``slot_aggregates`` -- one plaintext row
-per slot, each written by the expert who decrypted that slot's inbox. There is no
-table of shares to read and no ``alternative_index`` row to attribute, so a
-partially-knowledgeable server has nothing to leak even with full SQL access.
+The input to every computation here is ``masked_shares`` -- one row per slot, each
+an expert's own vector with pairwise masks added. There is no table of unmasked
+shares to read and no ``alternative_index`` row to attribute, so a
+partially-knowledgeable server has nothing to leak even with full SQL access. The
+masks cancel in the sum, so ``sum_i y_i = sum_i v_i`` exactly.
 """
 
 from __future__ import annotations
@@ -36,9 +37,9 @@ from app.services.aggregation import (
     validate_totals,
 )
 from app.services.aggregation_store import (
-    aggregate_tie_correction,
-    aggregate_totals,
-    load_slot_aggregates,
+    load_masked_shares,
+    masked_tie_correction,
+    masked_totals,
     stored_tie_correction_sum,
 )
 
@@ -48,16 +49,16 @@ router = APIRouter(prefix="/lobbies", tags=["results"])
 
 #: Опубликованный итог не может быть невозможным: это 422, а не 409. Разделение
 #: осмысленное — 409 означает «сессию невозможно завершить» (не хватает
-#: опубликованных A_k, лобби не завершено, результат не вычислен), а 422 означает
-#: «присланные доли отвергнуты как арифметически невозможные». Первое — про
+#: замаскированных строк, лобби не завершено, результат не вычислен), а 422 означает
+#: «присланные значения отвергнуты как арифметически невозможные». Первое — про
 #: состояние протокола, второе — про содержимое присланного.
 IMPOSSIBLE_TOTALS: Final[int] = status.HTTP_422_UNPROCESSABLE_CONTENT
 #: Два префикса, а не один: «невозможно» и «нечем проверить» — разные диагнозы, и
 #: сваливать их в одну формулировку значило бы обвинить эксперта в поломке его
 #: лобби. Оба называют причину, не называя ничьих данных.
 _REFUSAL_PREFIXES: Final[dict[str, str]] = {
-    "impossible": "published aggregates are arithmetically impossible: ",
-    "unverifiable": "published aggregates cannot be verified: ",
+    "impossible": "the submitted masked values are arithmetically impossible: ",
+    "unverifiable": "the submitted masked values cannot be verified: ",
 }
 RESULTS_NOT_COMPUTED_SUFFIX: Final[str] = "the results were not computed"
 
@@ -158,15 +159,15 @@ def _refuse_impossible_totals(
 async def compute_and_store_results(
     conn: asyncpg.Connection, lobby: asyncpg.Record
 ) -> None:
-    """Fold every published per-slot aggregate into the frozen outcome.
+    """Fold every slot's masked row into the frozen outcome.
 
     Runs inside the caller's transaction, so the results row and the completion
     flag become visible together -- a client can never read ``status =
     'completed'`` and then 409 on a missing results row.
 
-    Only sums of sums are added here. Each ``A_k`` was decrypted by slot k alone,
-    and this process holds no private key, so ``totals`` is computable while every
-    individual ``v_{i,j}`` stays unrecoverable.
+    Only sums of masked rows are added here. Each row's masks were derived from
+    ECDH secrets this process cannot compute, so ``totals`` is computable while
+    every individual ``v_{i,j}`` stays unrecoverable.
 
     The totals are checked against the invariant of the voting type BEFORE
     anything is written. See ``validate_totals`` for why that check is possible
@@ -177,17 +178,17 @@ async def compute_and_store_results(
     alternatives: list[str] = list(lobby["alternatives"])
     alternatives_count = len(alternatives)
     experts_count = int(lobby["experts_required"])
-    aggregates = await load_slot_aggregates(conn, lobby_id, alternatives_count)
-    if len(aggregates) != experts_count:
-        # The caller only calls this once every slot published, so a mismatch means
+    shares = await load_masked_shares(conn, lobby_id, alternatives_count)
+    if len(shares) != experts_count:
+        # The caller only calls this once every slot submitted, so a mismatch means
         # the roster changed underneath a live lobby. Refusing here is what keeps a
         # group of fewer than N experts from producing a plausible-looking W.
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"expected {experts_count} published aggregates, found {len(aggregates)}",
+            detail=f"expected {experts_count} submitted rows, found {len(shares)}",
         )
 
-    totals = aggregate_totals(aggregates, alternatives_count)
+    totals = masked_totals(shares, alternatives_count)
     _refuse_impossible_totals(
         totals,
         voting_type=voting_type,
@@ -201,14 +202,11 @@ async def compute_and_store_results(
     # stored column is NULL and the correction is exactly zero.
     #
     # The guard is `has_ties`, not `is_ranking`: both are about Kendall W, but
-    # only `ranking_with_ties` has a T_k. Guarding on `is_ranking` sent every
-    # plain `ranking` lobby into the tie summation, where its lawful NULL
-    # aggregates raised "t_aggregate is null" and the lobby could never be
-    # scored. Note the ternary is gone entirely -- `aggregate_tie_correction`
-    # now takes `needs_ties` and decides for itself, so a non-null aggregate
-    # where none is expected is still refused instead of being ignored.
-    tie_correction_sum = aggregate_tie_correction(
-        aggregates, needs_ties=has_ties(voting_type)
+    # only `ranking_with_ties` has a T_k. `masked_tie_correction` takes
+    # `needs_ties` and decides for itself, so a non-null correction where none is
+    # expected is still refused instead of being ignored.
+    tie_correction_sum = masked_tie_correction(
+        shares, needs_ties=has_ties(voting_type)
     )
 
     borda = (

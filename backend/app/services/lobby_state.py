@@ -2,8 +2,8 @@
 
 Nothing about individual assessments passes through here. The payload carries
 counters and status only, and every counter is derived from the relay's
-*existence* -- a row in ``share_blobs`` proves an expert finished phase 1, and
-its ``ciphertext`` column is never selected.
+*existence* -- a row in ``masked_shares`` proves an expert submitted, and its
+``values`` column is never selected.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ class LobbyCounts:
 
     @property
     def shares_locked(self) -> bool:
-        """The phase-1 barrier: every one of the N slots has uploaded its shares.
+        """Submission barrier: every one of the N slots has uploaded its masked row.
 
         A count alone would be wrong, because a standby invitee (slot NULL) can
         never upload and a slot outside ``[0, N)`` does not exist. Set equality
@@ -56,8 +56,8 @@ class LobbyCounts:
 
 
 _SUBMITTED_SLOTS_SQL = """
-SELECT DISTINCT sender_slot AS slot
-  FROM share_blobs
+SELECT DISTINCT slot_index AS slot
+  FROM masked_shares
  WHERE lobby_id = $1
 """
 _COUNTS_SQL = """
@@ -66,7 +66,7 @@ SELECT l.id,
        l.experts_required,
        (SELECT COUNT(*) FROM lobby_participants p
          WHERE p.lobby_id = l.id AND p.token_used) AS joined_count,
-       (SELECT COUNT(DISTINCT s.sender_slot) FROM share_blobs s
+       (SELECT COUNT(DISTINCT s.slot_index) FROM masked_shares s
          WHERE s.lobby_id = l.id) AS submitted_count
   FROM lobbies l
  WHERE l.id = $1
@@ -88,7 +88,7 @@ async def load_counts(runner: QueryRunner, lobby_id: int) -> LobbyCounts | None:
 
 
 async def load_submitted_slots(runner: QueryFetcher, lobby_id: int) -> frozenset[int]:
-    """The slot indices that have finished phase 1. The ciphertexts stay in PG."""
+    """The slot indices that have submitted their masked row. Values stay in PG."""
     rows = await runner.fetch(_SUBMITTED_SLOTS_SQL, lobby_id)
     return frozenset(int(row["slot"]) for row in rows)
 
@@ -115,10 +115,10 @@ def votes_updated_event(counts: LobbyCounts) -> dict[str, object]:
 
 
 def shares_locked_event(counts: LobbyCounts) -> dict[str, object]:
-    """Announce that every slot has uploaded, so phase 2 may begin.
+    """Announce that every slot has submitted, so the server finalizes.
 
-    Counts only. A socket subscriber learns that the barrier opened, never what
-    anybody voted.
+    Counts only. A socket subscriber learns that the group is complete, never
+    what anybody voted.
     """
     return {
         "type": "shares_locked",

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from app.auth.deps import CurrentUser, get_current_user
 from app.database import fetchrow, get_pool, record_audit
@@ -302,8 +302,9 @@ async def decline_request(
 async def withdraw_request(
     request_id: int,
     user: Annotated[CurrentUser, Depends(get_current_user)],
-) -> None:
+) -> Response:
     """Withdraw a request you sent. Decided requests are gone for good, not here."""
     await _load_pending(request_id, addressee_only=False, caller_id=user.id)
     await get_pool().execute(_DELETE_REQUEST_SQL, request_id)
     await record_audit("friend_withdraw", user_id=user.id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

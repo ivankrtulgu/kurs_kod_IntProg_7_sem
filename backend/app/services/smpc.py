@@ -1,42 +1,37 @@
-"""Encrypted share relay: ciphertext shape validation and per-slot summation.
+"""Secure aggregation: masked-value validation and per-slot summation.
 
-The server in this design is a courier, not a participant. It routes blobs it
-cannot open and then adds up the plaintext *sums* that each slot publishes after
-decrypting its own inbox. Two properties follow, and they are the whole point:
+The server in this design is a pure adder. Each expert adds pairwise masks to its
+own vector before submitting, and the masks cancel when the server sums all the
+rows -- so the only number the server ever computes is ``sum_i v_{i,j}``, the
+group's total for alternative ``j``. Two properties follow, and they are the
+whole point:
 
-* the server holds no private key, so it cannot decrypt a single ``s_{i,j,k}``;
-* the only plaintext it ever sees is ``A_k[j] = sum_i s_{i,j,k}``, a sum over
-  experts -- not an expert's value.
+* the server never sees an unmasked ``v_{i,j}``, because it holds no ECDH secret
+  from which a mask could be derived;
+* one submission per expert is enough: there is no second phase and no inbox.
 
-There is therefore no ``split_secret`` and no server-side aggregation of shares
-any more. Splitting happens in the browser (frontend/src/smpc); the mathematics
-of the ranking lives, unchanged, in ``app.services.aggregation``.
+There is therefore no ``split_secret`` and no ciphertext on the wire any more.
+Masking happens in the browser (frontend/src/smpc); the mathematics of the
+ranking lives, unchanged, in ``app.services.aggregation``.
+
+The bounds here are deliberately loose. A single mask is < 2^31 and an expert's
+value is tiny (a rank, a score, a 0/1 vote), so one masked cell is well under
+2^32; a full submission is bounded by ``MAX_MASKED_ABS`` with a wide margin. The
+check exists to reject garbage and to cap what one authenticated participant can
+store, not to prove the payload is a legal vote -- the server cannot and does
+not try to.
 """
 
 from __future__ import annotations
 
-import base64
-import binascii
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from typing import Final
 
-#: AES-GCM wire format is base64(iv(12) || ciphertext+tag), and the GCM tag alone
-#: is 16 bytes. A blob that cannot hold both is not a blob this protocol could
-#: ever have produced, so it is refused before it reaches the database.
-GCM_IV_BYTES: Final[int] = 12
-GCM_TAG_BYTES: Final[int] = 16
-MIN_CIPHERTEXT_BYTES: Final[int] = GCM_IV_BYTES + GCM_TAG_BYTES
-
-#: DoS bound, stated explicitly as the spec requires. One blob seals a single
-#: integer share, whose plaintext is at most ~8 bytes under the [-1e9, 1e9] split,
-#: so the realistic ceiling is 28 + 8 = 36 decoded bytes. 512 leaves a 14x margin
-#: for a future larger share or AAD while still capping what one authenticated
-#: participant can make the server store: 380 blobs * ~688 base64 chars ~= 256 KB
-#: per submission at the protocol maximum (N = M = 20).
-MAX_CIPHERTEXT_BYTES: Final[int] = 512
-#: base64 is 4 characters per 3 bytes, rounded up, plus slack for whitespace-free
-#: padding variance across encoders.
-MAX_CIPHERTEXT_BASE64: Final[int] = 4 * ((MAX_CIPHERTEXT_BYTES + 2) // 3) + 4
+#: Inclusive absolute bound for one masked cell. A sum of at most ~100 pairwise
+#: masks each < 2^31 stays under 2^38, so 2^48 leaves a four-order-of-magnitude
+#: margin while still refusing a plausible-looking but absurd payload.
+MAX_MASKED_ABS: Final[int] = 1 << 48
 
 
 class ShareValidationError(ValueError):
@@ -44,221 +39,138 @@ class ShareValidationError(ValueError):
 
 
 # --------------------------------------------------------------------------- #
-# Ciphertext shape
+# Masked payload shape
 # --------------------------------------------------------------------------- #
 
 
-def validate_ciphertext(ciphertext: object, label: str) -> str:
-    """Base64-decode ``ciphertext`` to prove it is a well-formed blob, then hand
-    the original string back.
-
-    The decode is a *shape* check, not an attack: the server has no private key,
-    so it could not read the plaintext even if it wanted to. The value is stored
-    exactly as received, byte for byte, so what the recipient decrypts is what the
-    sender sealed.
-    """
-    if not isinstance(ciphertext, str):
-        raise ShareValidationError(f"{label} must be a base64 string")
-    if len(ciphertext) > MAX_CIPHERTEXT_BASE64:
-        raise ShareValidationError(
-            f"{label} exceeds the {MAX_CIPHERTEXT_BASE64}-character limit"
-        )
-    try:
-        decoded = base64.b64decode(ciphertext, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise ShareValidationError(f"{label} is not valid base64") from exc
-    if len(decoded) < MIN_CIPHERTEXT_BYTES:
-        raise ShareValidationError(
-            f"{label} decodes to {len(decoded)} bytes, "
-            f"below the {GCM_IV_BYTES}-byte IV plus {GCM_TAG_BYTES}-byte tag minimum"
-        )
-    if len(decoded) > MAX_CIPHERTEXT_BYTES:
-        raise ShareValidationError(
-            f"{label} decodes to {len(decoded)} bytes, above the "
-            f"{MAX_CIPHERTEXT_BYTES}-byte limit"
-        )
-    return ciphertext
+def _is_int(value: object) -> bool:
+    """A real integer, and not a bool: ``True`` is a float-ish 1 in disguise and
+    would smuggle a value the protocol never produced into the arithmetic."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
-# --------------------------------------------------------------------------- #
-# Phase 1 payload shape
-# --------------------------------------------------------------------------- #
-
-
-def expected_phase1_counts(
-    alternatives_count: int, experts_count: int, needs_ties: bool
-) -> tuple[int, int]:
-    """``(share blobs, tie blobs)`` one expert must upload.
-
-    Each value is split into ``N`` shares of which the expert keeps one, so exactly
-    ``M * (N - 1)`` sealed blobs travel and ``N - 1`` travel for ``T_k`` -- and
-    neither is zero only when the group is a single expert.
-    """
+def validate_masked_values(values: object, alternatives_count: int) -> list[int]:
+    """Check one expert's masked vector: length M, integers, inside the bound."""
     if alternatives_count < 1:
         raise ShareValidationError("alternatives_count must be >= 1")
-    if experts_count < 1:
-        raise ShareValidationError("experts_count must be >= 1")
-    travelling = alternatives_count * (experts_count - 1)
-    return travelling, (experts_count - 1 if needs_ties else 0)
-
-
-def _expected_recipients(experts_count: int, sender_slot: int) -> set[int]:
-    """Every slot except the sender's own -- the sender keeps its own share."""
-    if not 0 <= sender_slot < experts_count:
-        raise ShareValidationError(f"sender slot {sender_slot} is out of range")
-    return set(range(experts_count)) - {sender_slot}
-
-
-def validate_recipient_set(
-    recipients: Iterable[object], experts_count: int, sender_slot: int, label: str
-) -> None:
-    """Each slot in ``[0, N)`` except the sender's own must appear exactly once."""
-    expected = _expected_recipients(experts_count, sender_slot)
-    seen: set[int] = set()
-    for position, recipient in enumerate(recipients):
-        if not isinstance(recipient, int) or isinstance(recipient, bool):
-            raise ShareValidationError(f"{label}[{position}].recipient_slot must be an integer")
-        if recipient not in expected:
-            raise ShareValidationError(
-                f"{label}[{position}].recipient_slot {recipient} is not one of "
-                f"{sorted(expected)}"
-            )
-        if recipient in seen:
-            raise ShareValidationError(f"{label} repeats recipient_slot {recipient}")
-        seen.add(recipient)
-    if seen != expected:
-        missing = sorted(expected - seen)
-        raise ShareValidationError(f"{label} is missing recipient_slot {missing}")
-
-
-def validate_alt_index_coverage(
-    pairs: Sequence[tuple[object, object]],
-    alternatives_count: int,
-    experts_count: int,
-    sender_slot: int,
-    label: str = "shares",
-) -> None:
-    """``(alt_index, recipient_slot)`` must be a bijection onto the whole grid.
-
-    Set equality against ``{0..M-1} x recipients`` is the check that actually
-    pins the payload, and it is strictly stronger than the two marginal ones:
-    a payload holding ``(0, 1)`` twice and ``(0, 2)`` missing has the right
-    length, the right recipient multiset and the right alternative multiset,
-    yet the expert's value for alternative 0 would never reach slot 2 while slot
-    1 decrypts it twice -- the total would still add up, so no later stage would
-    notice, and one alternative would silently aggregate over a smaller group.
-    Comparing the pair *set* closes that hole, at the cost of a grid of at most
-    20x19 = 380 entries.
-    """
-    expected_recipients = _expected_recipients(experts_count, sender_slot)
-    seen: set[tuple[int, int]] = set()
-    for position, (raw_alt, raw_recipient) in enumerate(pairs):
-        if not isinstance(raw_alt, int) or isinstance(raw_alt, bool):
-            raise ShareValidationError(f"{label}[{position}].alt_index must be an integer")
-        if not isinstance(raw_recipient, int) or isinstance(raw_recipient, bool):
-            raise ShareValidationError(
-                f"{label}[{position}].recipient_slot must be an integer"
-            )
-        if not 0 <= raw_alt < alternatives_count:
-            raise ShareValidationError(
-                f"{label}[{position}].alt_index {raw_alt} is out of range "
-                f"[0, {alternatives_count})"
-            )
-        if raw_recipient not in expected_recipients:
-            raise ShareValidationError(
-                f"{label}[{position}].recipient_slot {raw_recipient} is not one of "
-                f"{sorted(expected_recipients)}"
-            )
-        pair = (raw_alt, raw_recipient)
-        if pair in seen:
-            raise ShareValidationError(
-                f"{label} repeats the (alt_index, recipient_slot) pair {pair}"
-            )
-        seen.add(pair)
-    expected_pairs = {
-        (alt_index, recipient)
-        for alt_index in range(alternatives_count)
-        for recipient in expected_recipients
-    }
-    if seen != expected_pairs:
-        missing = sorted(expected_pairs - seen)
+    if not isinstance(values, (list, tuple)):
+        raise ShareValidationError("values must be an array")
+    if len(values) != alternatives_count:
         raise ShareValidationError(
-            f"{label} must carry every (alt_index, recipient_slot) pair exactly once; "
-            f"missing {missing[:8]}{'...' if len(missing) > 8 else ''}"
+            f"values must hold exactly {alternatives_count} entries, got {len(values)}"
         )
+    checked: list[int] = []
+    for position, value in enumerate(values):
+        if not _is_int(value):
+            raise ShareValidationError(f"values[{position}] must be an integer")
+        if abs(int(value)) > MAX_MASKED_ABS:
+            raise ShareValidationError(
+                f"values[{position}] exceeds the ±{MAX_MASKED_ABS} bound"
+            )
+        checked.append(int(value))
+    return checked
+
+
+def validate_masked_tie(t_value: object, *, needs_ties: bool) -> int | None:
+    """Check the masked tie correction.
+
+    ``needs_ties`` is explicit because "no tie correction" and "a null tie
+    correction" are different things and conflating them breaks real lobbies: a
+    ``ranking`` lobby has no indistinguishable alternatives, so every expert
+    legitimately sends ``t_value = null``, and demanding an integer there would
+    refuse to score the lobby at all. Symmetrically, ``null`` is NOT quietly read
+    as 0 when ties ARE expected -- that would let a lobby dodge the Kendall W
+    correction -- and a non-null correction where none exists is refused too.
+    """
+    if not needs_ties:
+        if t_value is not None:
+            raise ShareValidationError(
+                "t_value must be null when the voting type has no ties"
+            )
+        return None
+    if t_value is None:
+        raise ShareValidationError("t_value is required for ranking_with_ties")
+    if not _is_int(t_value):
+        raise ShareValidationError("t_value must be an integer")
+    if abs(int(t_value)) > MAX_MASKED_ABS:
+        raise ShareValidationError(f"t_value exceeds the ±{MAX_MASKED_ABS} bound")
+    return int(t_value)
+
+
+@dataclass(frozen=True, slots=True)
+class MaskedVote:
+    """One expert's validated payload, ready to insert."""
+
+    values: list[int]
+    t_value: int | None
+
+
+def stage_masked_vote(
+    values: object,
+    t_value: object,
+    *,
+    alternatives_count: int,
+    needs_ties: bool,
+) -> MaskedVote:
+    """Validate a whole submission and return it in canonical form."""
+    return MaskedVote(
+        values=validate_masked_values(values, alternatives_count),
+        t_value=validate_masked_tie(t_value, needs_ties=needs_ties),
+    )
 
 
 # --------------------------------------------------------------------------- #
-# Phase 2 aggregation
+# Summation
 # --------------------------------------------------------------------------- #
 
 
-def sum_slot_aggregates(
-    rows: Iterable[Sequence[object]], alternatives_count: int
-) -> list[int]:
-    """``totals[j] = sum_k A_k[j]``, i.e. the group's totals for every alternative.
+def sum_masked_values(rows: Iterable[Sequence[object]], alternatives_count: int) -> list[int]:
+    """``totals[j] = sum_i y_i[j] = sum_i v_i[j]``.
 
-    The equality that makes this exact is associativity of the additive split::
-
-        sum_k A_k[j] = sum_k sum_i s_{i,j,k} = sum_i (sum_k s_{i,j,k}) = sum_i v_{i,j}
-
-    The server can do this sum because it never saw a share: each row is a
-    published per-slot partial aggregate, and every term of the inner sum was
-    sealed to the slot that decrypted it.
+    The equality that makes this exact is the pairwise cancellation of the masks:
+    every ``+m_{i,l}`` an expert added is cancelled by the ``-m_{i,l}`` its peer
+    added, so the masks vanish from the sum and the group's true totals remain.
     """
     if alternatives_count < 1:
         raise ShareValidationError("alternatives_count must be >= 1")
     totals = [0] * alternatives_count
-    for row_index, aggregates in enumerate(rows):
-        if not isinstance(aggregates, (list, tuple)):
-            raise ShareValidationError(f"slot_aggregates[{row_index}] must be an array")
-        if len(aggregates) != alternatives_count:
+    for row_index, values in enumerate(rows):
+        if not isinstance(values, (list, tuple)):
+            raise ShareValidationError(f"values[{row_index}] must be an array")
+        if len(values) != alternatives_count:
             raise ShareValidationError(
-                f"slot_aggregates[{row_index}] must hold exactly {alternatives_count} "
-                f"entries, got {len(aggregates)}"
+                f"values[{row_index}] must hold exactly {alternatives_count} "
+                f"entries, got {len(values)}"
             )
-        for position, value in enumerate(aggregates):
-            if not isinstance(value, int) or isinstance(value, bool):
+        for position, value in enumerate(values):
+            if not _is_int(value):
                 raise ShareValidationError(
-                    f"slot_aggregates[{row_index}][{position}] must be an integer"
+                    f"values[{row_index}][{position}] must be an integer"
                 )
             totals[position] += int(value)
     return totals
 
 
-def sum_tie_aggregates(rows: Iterable[object], *, needs_ties: bool) -> int:
-    """``sum(T_k)`` from the slots' published tie aggregates.
+def sum_masked_ties(values: Iterable[object], *, needs_ties: bool) -> int:
+    """``sum(T_i)`` from the masked tie corrections, with the same cancellation.
 
-    Every slot contributes the same additive quantity it computed for its own
-    ``A_k[tie]``, so the grand total equals the sum of the experts' raw
-    corrections -- the input Kendall W needs, with no expert's ``T_k`` exposed.
-
-    ``needs_ties`` is explicit because "no tie aggregate" and "a null tie
-    aggregate" are different things, and conflating them breaks real lobbies:
-    a ``ranking`` lobby has no indistinguishable alternatives, so every slot
-    legitimately publishes ``t_aggregate = NULL``, and demanding an integer
-    there refused to score the lobby at all. Symmetrically, ``None`` is NOT
-    quietly read as 0 when ties ARE expected -- that would let a lobby dodge the
-    Kendall W correction by publishing nulls, so a null in that case is still
-    an error. And a non-null aggregate where no ties exist is refused too,
-    rather than being silently summed into a correction nobody asked for.
+    Same presence rules as :func:`validate_masked_tie`, restated for the read
+    path: a hand-edited row must not be able to slip a null into a tied lobby's
+    Kendall W denominator or a phantom correction into an untied one.
     """
     if not needs_ties:
-        for position, value in enumerate(rows):
+        for position, value in enumerate(values):
             if value is not None:
                 raise ShareValidationError(
-                    f"slot_aggregates[{position}].t_aggregate must be null when the "
-                    "voting type has no ties"
+                    f"t_value[{position}] must be null when the voting type has no ties"
                 )
         return 0
     total = 0
-    for position, value in enumerate(rows):
+    for position, value in enumerate(values):
         if value is None:
-            raise ShareValidationError(f"slot_aggregates[{position}].t_aggregate is null")
-        if not isinstance(value, int) or isinstance(value, bool):
-            raise ShareValidationError(
-                f"slot_aggregates[{position}].t_aggregate must be an integer"
-            )
+            raise ShareValidationError(f"t_value[{position}] is null")
+        if not _is_int(value):
+            raise ShareValidationError(f"t_value[{position}] must be an integer")
         total += int(value)
     return total
 
@@ -278,24 +190,20 @@ def json_int_list(raw: object, expected_length: int, label: str) -> list[int]:
         )
     values: list[int] = []
     for position, value in enumerate(raw):
-        if not isinstance(value, int) or isinstance(value, bool):
+        if not _is_int(value):
             raise ShareValidationError(f"{label}[{position}] must be an integer")
         values.append(int(value))
     return values
 
 
 __all__ = [
-    "GCM_IV_BYTES",
-    "GCM_TAG_BYTES",
-    "MAX_CIPHERTEXT_BASE64",
-    "MAX_CIPHERTEXT_BYTES",
-    "MIN_CIPHERTEXT_BYTES",
+    "MAX_MASKED_ABS",
+    "MaskedVote",
     "ShareValidationError",
-    "expected_phase1_counts",
     "json_int_list",
-    "sum_slot_aggregates",
-    "sum_tie_aggregates",
-    "validate_alt_index_coverage",
-    "validate_ciphertext",
-    "validate_recipient_set",
+    "stage_masked_vote",
+    "sum_masked_ties",
+    "sum_masked_values",
+    "validate_masked_tie",
+    "validate_masked_values",
 ]

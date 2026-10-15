@@ -4,14 +4,15 @@
  * взгляда: порядок проверок ниже — это и есть порядок ветвления, и он совпадает
  * с порядком шагов в `PhaseTrack` (см. `resolveStage` в `phaseFlow.ts`).
  *
- * Важное следствие новой трактовки: **экран оценки показывается в первую очередь**
- * и не зависит от того, подключились ли все участники. Ожидание ключей вынесено
- * внутрь этого же экрана — отдельным экраном-«провалом», который заставляет
- * человека сидеть и ждать, оно больше не является.
+ * Важное следствие: **экран оценки показывается в первую очередь** и не зависит
+ * от того, подключились ли все участники. Ожидание ключей вынесено внутрь этого
+ * же экрана — отдельным экраном-«провалом», который заставляет человека сидеть и
+ * ждать, оно не является.
  */
 
+import { Link } from 'react-router-dom';
+
 import type { UsePeers } from '../../hooks/usePeers';
-import type { UsePhaseTwo } from '../../hooks/usePhaseTwo';
 import type { UseWebSocket } from '../../hooks/useWebSocket';
 import type { SealedVote } from '../../store/expertSession';
 import type { LobbyDetail, VoteDraft } from '../../types';
@@ -19,23 +20,22 @@ import { BarrierWait } from './BarrierWait';
 import { KeyLostNotice } from './KeyLostNotice';
 import { PhaseOneForm } from './PhaseOneForm';
 import { PhaseOneRetry } from './PhaseOneRetry';
-import { PhaseTwoPanel } from './PhaseTwoPanel';
 
 export interface VoteStagesProps {
   lobby: LobbyDetail;
   peers: UsePeers;
   live: UseWebSocket;
-  phaseTwo: UsePhaseTwo;
-  /** Запечатанный голос этой вкладки; `null` — фаза 1 ещё не начата. */
+  /** Замаскированная строка этой вкладки; `null` — ещё не собрана. */
   sealed: SealedVote | null;
   draft: VoteDraft;
   /** Принятый черновик лежит на диске и ждёт комплектации ключей. */
   draftSaved: boolean;
   /** Диск уже спрошен: без этого ответа нельзя решать, показывать ли форму. */
   draftLoaded: boolean;
-  /** null, пока сервер не подтвердил приём фазы 1. */
+  /** true, если сервер подтвердил приём строки. */
   uploaded: boolean;
-  barrier: boolean;
+  /** Сессия завершена: показываем ссылку на итоги. */
+  completed: boolean;
   submittedCount: number;
   required: number;
   elapsedSeconds: number;
@@ -43,15 +43,14 @@ export interface VoteStagesProps {
   phaseOneError: string | null;
   onDraft: (next: VoteDraft) => void;
   onSubmit: () => void;
-  onRetryPhaseTwo: () => void;
   onForget: () => void;
 }
 
 /**
  * Экран для принятого, но ещё не ушедшего черновика.
  *
- * Показывается и тогда, когда состав ещё не закрылся (человек ушёл, а криптография
- * должна ещё дождаться ключей), и когда ключи уже добрались, но отправка в
+ * Показывается и тогда, когда состав ещё не закрылся (человек ушёл, а маски
+ * должны ещё дождаться ключей), и когда ключи уже добрались, но отправка в
  * прогрессе или не удалась. В обоих случаях семантика одна и та же: выбор сделан
  * и больше не требует от него никакого действия.
  */
@@ -113,9 +112,7 @@ function DraftSavedPanel({
               <div className="meter__fill" style={{ width: `${ratio}%` }} />
             </div>
           </div>
-          {missing.length > 0 ? (
-            <p className="hint">Ждём: {missing.join(', ')}</p>
-          ) : null}
+          {missing.length > 0 ? <p className="hint">Ждём: {missing.join(', ')}</p> : null}
         </div>
       ) : null}
 
@@ -146,18 +143,43 @@ function DraftSavedPanel({
   );
 }
 
+/** Экран завершённой сессии: голосовать больше нечего, есть только итог. */
+function ResultsReadyPanel({ lobbyId }: { lobbyId: number }): JSX.Element {
+  return (
+    <section className="card stack" aria-labelledby="vote-done-title">
+      <div className="card__head stack stack--tight">
+        <span className="caps">готово</span>
+        <h2 id="vote-done-title" style={{ fontSize: 'var(--t-lg)' }}>
+          Голосование завершено
+        </h2>
+      </div>
+      <p className="hint">
+        Все участники ответили, и сервер посчитал итог. Индивидуальные оценки нигде не
+        хранились и не показываются — виден только общий рейтинг и согласованность группы.
+      </p>
+      <div className="btn-row">
+        <Link className="btn btn--primary" to={`/lobbies/${String(lobbyId)}/results`}>
+          Смотреть результаты
+        </Link>
+        <Link className="btn btn--ghost" to={`/lobbies/${String(lobbyId)}`}>
+          К лобби
+        </Link>
+      </div>
+    </section>
+  );
+}
+
 export function VoteStages(props: VoteStagesProps): JSX.Element {
   const {
     lobby,
     peers,
     live,
-    phaseTwo,
     sealed,
     draft,
     draftSaved,
     draftLoaded,
     uploaded,
-    barrier,
+    completed,
     submittedCount,
     required,
     elapsedSeconds,
@@ -165,7 +187,6 @@ export function VoteStages(props: VoteStagesProps): JSX.Element {
     phaseOneError,
     onDraft,
     onSubmit,
-    onRetryPhaseTwo,
     onForget,
   } = props;
 
@@ -178,14 +199,10 @@ export function VoteStages(props: VoteStagesProps): JSX.Element {
   }
 
   // Расхождение ключей — до формы: новый ключ здесь опубликовать нельзя, иначе
-  // исчезли бы конверты, ушедшие под прежним, поэтому и предлагать ввод нельзя.
+  // маски пары с моим участием перестанут сходиться у остальных, поэтому и
+  // предлагать ввод нельзя.
   if (peers.keyConflict) {
-    return (
-      <KeyLostNotice
-        hasVoted={lobby.has_voted || sealed !== null}
-        onForget={onForget}
-      />
-    );
+    return <KeyLostNotice hasVoted={lobby.has_voted || sealed !== null} onForget={onForget} />;
   }
 
   // Диск ещё не спрашивали: рисовать форму рано, иначе её собственная инициализация
@@ -196,6 +213,10 @@ export function VoteStages(props: VoteStagesProps): JSX.Element {
         <p className="hint">Проверяем сохранённую оценку…</p>
       </section>
     );
+  }
+
+  if (completed) {
+    return <ResultsReadyPanel lobbyId={lobby.id} />;
   }
 
   if (sealed === null) {
@@ -238,30 +259,14 @@ export function VoteStages(props: VoteStagesProps): JSX.Element {
     return <PhaseOneRetry error={phaseOneError} busy={sealing} onRetry={onSubmit} />;
   }
 
-  if (!barrier) {
-    return (
-      <BarrierWait
-        submitted={submittedCount}
-        required={required}
-        connected={live.connected}
-        attempts={live.attempts}
-        elapsedSeconds={elapsedSeconds}
-        onReconnect={live.reconnectNow}
-      />
-    );
-  }
-
   return (
-    <PhaseTwoPanel
-      lobbyId={lobby.id}
-      status={phaseTwo.status}
-      done={phaseTwo.done}
-      total={phaseTwo.total}
-      error={phaseTwo.error}
-      conflict={phaseTwo.conflict}
-      published={phaseTwo.published}
-      envelopes={sealed.blobs.length + sealed.tBlobs.length}
-      onRetry={onRetryPhaseTwo}
+    <BarrierWait
+      submitted={submittedCount}
+      required={required}
+      connected={live.connected}
+      attempts={live.attempts}
+      elapsedSeconds={elapsedSeconds}
+      onReconnect={live.reconnectNow}
     />
   );
 }

@@ -32,10 +32,10 @@ import { SmpcError } from './splitSecret';
  * §4.3. `T_k = Σ (t³ − t)` по группам альтернатив с одинаковым рангом.
  *
  * Группы размера 1 дают `1 − 1 = 0`, поэтому не считаются. Всегда `T_k ≥ 0`.
- * На сервер уходит только разбитое на доли значение (D1).
+ * На сервер уходит только замаскированное значение (D1).
  *
  * @param integerizedRanks итоговые целые ранги по индексу альтернативы — ровно
- *   тот массив, который уходит в `splitSecretVector`.
+ *   тот массив, который передаётся в `buildMaskedVote` как `values`.
  */
 export function tieCorrection(integerizedRanks: readonly number[]): number {
   let total = 0;

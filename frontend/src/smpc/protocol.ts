@@ -1,36 +1,54 @@
 /**
- * Протокол обмена долями: разбиение секрета на слоты, адресное шифрование,
- * локальная агрегация столбца.
+ * Протокол конфиденциального голосования: **попарные аддитивные маски**.
  *
- * Модель: `N` экспертов, `M` альтернатив. Слот `k ∈ [0, N)` назначается
- * участнику при приглашении, стабилен и публичен. Эксперт `i` со значением `v`
- * разбивает его на `N` целочисленных долей, шифрует долю с номером `k` под
- * публичный ключ владельца слота `k` и **никуда не отправляет** долю `i` — она
- * остаётся у него. У владельца слота `k` в итоге оказывается по одной доле от
- * каждого участника, включая его собственную, поэтому
+ * Модель: `N` экспертов (`N` слотов), `M` альтернатив. Слот `k ∈ [0, N)`
+ * назначается участнику при приглашении, стабилен и публичен. Каждый эксперт
+ * отправляет серверу **ровно одну строку** — свой вектор оценок, к которому
+ * прибавлены маски, — и на этом его участие закончено. Никакого обмена долями,
+ * инбокса и второй фазы: эксперт может закрыть вкладку сразу после отправки.
  *
- *     A_k = Σ_{i=0..N-1} s_{i,k},   а значит   Σ_k A_k = Σ_i v_i
+ * ## Почему сумма строк равна сумме голосов
  *
- * — ровно та сумма, которую и складывает сервер. Ни одна отдельная `A_k` не
- * раскрывает оценку ни одного эксперта, а исходные оценки физически отсутствуют
- * в базе: там лежат только шифротексты (см. `crypto.ts`).
+ * Для каждой пары слотов `(i, l)` обе стороны независимо выводят из
+ * `ECDH(приватный_i, публичный_l)` **одно и то же** число `m` (см.
+ * `crypto.ts::derivePairMask`). Эксперт с младшим слотом прибавляет `+m`, со
+ * старшим — `−m`. Вклад пары в сумму по всем слотам равен нулю:
  *
- * Арифметика разбиения от контекста не зависит: он меняет только то, *как* доля
- * запечатывается, а не *что* в ней лежит. Именно
- * поэтому `Σ_k A_k[j] = Σ_i v_{i,j}` выполняется с той же точностью, что и раньше.
- * Контекст же — единственное, что не даёт серверу переставить или переименовать
- * конверт; см. `voteContext.ts`.
+ *     y_{i,j} = v_{i,j} + Σ_{l≠i} s_{i,l}·m_{i,l}(j),   где s = ±1,
+ *     Σ_i y_{i,j} = Σ_i v_{i,j} + Σ_{i<l} (m_{i,l}(j) − m_{i,l}(j)) = Σ_i v_{i,j}.
+ *
+ * Сервер складывает `y` по альтернативам и получает настоящие суммы, не видя ни
+ * одной `v_{i,j}`: чтобы снять маску, ему нужен `shared`-секрет пары, которого у
+ * него нет. Утечка сходится к сговору `N−1` экспертов — осознанная граница
+ * модели, как и раньше.
+ *
+ * ## Контекст
+ *
+ * Каждая маска привязана к той же канонической раскладке (`voteContext.ts`), что
+ * раньше привязывала шифротекст: `lobby_id`, дайджест альтернатив, дайджест
+ * состава, **упорядоченная** пара слотов, индекс альтернативы и вид данных. Слоты
+ * пары всегда подаются как `min`/`max`, поэтому обе стороны считают одинаковые
+ * байты; сравнение слотов решает только знак. `kind='value'` для оценок и
+ * `kind='tie'` для `T_k` дают разные маски даже при одном `altIndex`, поэтому
+ * поправка на неразличимость не смешивается с оценками.
  *
  * `splitSecret` и `SmpcError` живут в `splitSecret.ts` — оттуда же их берут
- * `ranks.ts` и `tieCorrection.ts`. Здесь они переэкспортируются, чтобы весь
- * SMPC-клиент импортировался из одного модуля.
+ * `ranks.ts` и `tieCorrection.ts`. `SmpcError` переэкспортируется, чтобы
+ * потребители импортировали весь SMPC-клиент из одного модуля.
  */
 
-import { encryptShare } from './crypto';
-import { SmpcError, splitSecret } from './splitSecret';
-import { requireVoteContext, shareContext, type SessionKeys, type ShareKind } from './voteContext';
+import { derivePairMask } from './crypto';
+import { SmpcError } from './splitSecret';
+import { requireVoteContext, shareContext, type SessionKeys } from './voteContext';
 
-export { SmpcError, splitSecret };
+export { SmpcError };
+
+/**
+ * Индекс альтернативы для поправки `T_k`: `T_k` не относится ни к одной
+ * альтернативе, поэтому занимает фиксированный слот `0`. От оценок его отличает
+ * `kind='tie'`, а не индекс: контекст включает оба поля.
+ */
+export const TIE_ALT_INDEX = 0;
 
 /**
  * Слот сессии по мнению вызывающего: `publicKey === null`, пока эксперт не
@@ -43,39 +61,31 @@ export interface PeerSlot {
   username: string;
 }
 
-/** Зашифрованная доля, адресованная конкретному слоту. */
-export interface EncryptedShareBlob {
-  recipientSlot: number;
-  ciphertext: string;
-}
-
-export interface BuildEncryptedSharesParams {
-  value: number;
+export interface BuildMaskedVoteParams {
+  /** Вектор оценок эксперта по индексу альтернативы: ранги, баллы или `0/1`. */
+  values: readonly number[];
+  /**
+   * Поправка `T_k` для `ranking_with_ties`, иначе `null`. `null` — это «тип
+   * голосования не подразумевает поправку», а не «ноль»: при `null` маски
+   * поправки не выводятся вовсе, и сервер получит `t_value = null`.
+   */
+  tieValue: number | null;
   mySlot: number;
   peers: readonly PeerSlot[];
   myPrivateKey: CryptoKey;
   /**
    * Открытые ключи всех слотов вместе с производным контекстом лобби. Обязателен
-   * и не подменяется заглушкой: без него соль и AAD нечем вывести, а «какой-нибудь
-   * контекст по умолчанию» означал бы шифрование под несуществующим лобби.
+   * и не подменяется заглушкой: без него маски нечем привязать, а «какой-нибудь
+   * контекст по умолчанию» означал бы маски под несуществующим лобби.
    */
   session: SessionKeys;
-  altIndex: number;
-  kind: ShareKind;
 }
 
-export interface BuiltEncryptedShares {
-  keptShare: number;
-  blobs: EncryptedShareBlob[];
-}
-
-/** Доля из разбиения: `noUncheckedIndexedAccess` запрещает молчаливый `undefined`. */
-function shareAt(shares: readonly number[], slot: number): number {
-  const share = shares[slot];
-  if (share === undefined) {
-    throw new SmpcError(`в разбиении нет доли для слота ${slot}`);
-  }
-  return share;
+export interface BuiltMaskedVote {
+  /** `y_{i,j}` — оценки плюс маски. Именно этот вектор уходит на сервер. */
+  maskedValues: number[];
+  /** `y_{i,T}` — поправка плюс маски, либо `null` для нетайных типов. */
+  maskedTie: number | null;
 }
 
 function peerPublicKey(peer: PeerSlot): string {
@@ -89,8 +99,8 @@ function peerPublicKey(peer: PeerSlot): string {
 
 /**
  * Проверяет, что слоты — перестановка `0..N-1`, и что `mySlot` в диапазоне.
- * Пропуск слота означал бы, что сумма `Σ_k A_k` разойдётся с `Σ_i v_i`, поэтому
- * это ловится до шифрования, а не после агрегации.
+ * Пропуск слота означал бы, что маски какой-то пары не сократятся, поэтому это
+ * ловится до вывода масок, а не после агрегации.
  */
 function assertSlotLayout(peers: readonly PeerSlot[], mySlot: number): void {
   const slotCount = peers.length;
@@ -118,67 +128,82 @@ function assertSlotLayout(peers: readonly PeerSlot[], mySlot: number): void {
   }
 }
 
+function assertSafe(value: number, what: string): number {
+  if (!Number.isSafeInteger(value)) {
+    throw new SmpcError(`${what} вышло за точный целочисленный диапазон JS: ${String(value)}`);
+  }
+  return value;
+}
+
 /**
- * Разбить `value` на слоты и зашифровать по доле каждому слоту, кроме своего.
+ * Замаскировать вектор оценок (и, для тайного типа, поправку `T_k`).
  *
- * Порядок входа не важен: `peers` сортируется по `slotIndex`, поэтому номера
- * в `blobs` идут по возрастанию и воспроизводимы. Доля `shares[mySlot]`
- * возвращается в `keptShare` и на сервер не уходит.
+ * Порядок входа не важен: `peers` сортируется по `slotIndex`. Для каждой пары
+ * выводятся маски по всем альтернативам плюс, если задано, маска поправки;
+ * знак — `+`, когда мой слот младший, иначе `−`.
  *
- * Каждый конверт получает **свой** контекст: `senderSlot` — это всегда мой слот, а
- * `recipientSlot` — адресат. Именно поэтому сервер, переставив конверт в чужой
- * инбокс или подписав его чужим `sender_slot`, получит на расшифровке другой
- * контекст, другое AAD и отказ по тегу.
+ * Ничего не возвращается «себе» и ничего не адресуется по сети: результат — это
+ * готовая строка для `POST /submit-shares`, которую остаётся только отправить.
  */
-export async function buildEncryptedShares(
-  params: BuildEncryptedSharesParams,
-): Promise<BuiltEncryptedShares> {
+export async function buildMaskedVote(
+  params: BuildMaskedVoteParams,
+): Promise<BuiltMaskedVote> {
   const peers = [...params.peers].sort((a, b) => a.slotIndex - b.slotIndex);
   assertSlotLayout(peers, params.mySlot);
   const vote = requireVoteContext(params.session);
 
-  const shares = splitSecret(params.value, peers.length);
-  const blobs: EncryptedShareBlob[] = [];
+  const maskedValues = params.values.map((value, index) =>
+    assertSafe(value, `оценка альтернативы ${index}`),
+  );
+
+  let maskedTie: number | null = null;
+  if (params.tieValue !== null) {
+    maskedTie = assertSafe(params.tieValue, 'поправка на неразличимость');
+  }
+
   for (const peer of peers) {
     if (peer.slotIndex === params.mySlot) continue;
-    blobs.push({
-      recipientSlot: peer.slotIndex,
-      ciphertext: await encryptShare({
-        share: shareAt(shares, peer.slotIndex),
-        myPrivateKey: params.myPrivateKey,
-        recipientPublicKey: peerPublicKey(peer),
-        context: shareContext(vote, {
-          senderSlot: params.mySlot,
-          recipientSlot: peer.slotIndex,
-          altIndex: params.altIndex,
-          kind: params.kind,
-        }),
-      }),
-    });
-  }
-  return { keptShare: shareAt(shares, params.mySlot), blobs };
-}
+    const publicKey = peerPublicKey(peer);
+    // Слоты пары всегда упорядочены: обе стороны обязаны подать в HKDF одни и те
+    // же байты, иначе маски не совпадут. Кто младше — решает знак, не маска.
+    const lowSlot = Math.min(params.mySlot, peer.slotIndex);
+    const highSlot = Math.max(params.mySlot, peer.slotIndex);
+    const sign = params.mySlot < peer.slotIndex ? 1 : -1;
 
-/**
- * Агрегация столбца слота: своя неотправленная доля плюс все полученные.
- *
- * Это `A_k = Σ_i s_{i,k}`. Проверка целочисленности — не формальность: сервер
- * складывает такие числа, и дробь означала бы, что где-то разъехался формат
- * доли (или под неверным слотом пришла чужая).
- */
-export function slotAggregate(receivedShares: readonly number[], ownKeptShare: number): number {
-  let total = ownKeptShare;
-  for (let index = 0; index < receivedShares.length; index += 1) {
-    const share = receivedShares[index];
-    if (share === undefined || !Number.isSafeInteger(share)) {
-      throw new SmpcError(
-        `доля, полученная для слота №${index}, не целая: ${String(share)}`,
-      );
+    for (let altIndex = 0; altIndex < maskedValues.length; altIndex += 1) {
+      const mask = await derivePairMask({
+        myPrivateKey: params.myPrivateKey,
+        peerPublicKey: publicKey,
+        context: shareContext(vote, {
+          senderSlot: lowSlot,
+          recipientSlot: highSlot,
+          altIndex,
+          kind: 'value',
+        }),
+      });
+      maskedValues[altIndex] = (maskedValues[altIndex] ?? 0) + sign * mask;
     }
-    total += share;
+
+    if (maskedTie !== null) {
+      const tieMask = await derivePairMask({
+        myPrivateKey: params.myPrivateKey,
+        peerPublicKey: publicKey,
+        context: shareContext(vote, {
+          senderSlot: lowSlot,
+          recipientSlot: highSlot,
+          altIndex: TIE_ALT_INDEX,
+          kind: 'tie',
+        }),
+      });
+      maskedTie += sign * tieMask;
+    }
   }
-  if (!Number.isSafeInteger(total)) {
-    throw new SmpcError('сумма долей столбца вышла за точный целочисленный диапазон JS');
+
+  for (let index = 0; index < maskedValues.length; index += 1) {
+    assertSafe(maskedValues[index] ?? 0, `замаскированная оценка ${index}`);
   }
-  return total;
+  if (maskedTie !== null) {
+    assertSafe(maskedTie, 'замаскированная поправка');
+  }
+  return { maskedValues, maskedTie };
 }

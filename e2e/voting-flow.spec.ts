@@ -12,7 +12,7 @@ import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 
 import { getAudit, getLobby, getResults, listLobbies } from './support/api';
-import { LOBBY_STATE_KEYS, VOTES_UPDATED_KEYS } from './support/contract';
+import { LOBBY_STATE_KEYS, SHARES_LOCKED_KEYS, VOTES_UPDATED_KEYS } from './support/contract';
 import { isRecord, requireRecord } from './support/json';
 import { bordaReference, kendallWReference, rankTotals, W_DECIMAL_PLACES } from './support/math';
 import {
@@ -88,21 +88,29 @@ test('владелец создаёт лобби, три эксперта ран
     const ownerToken = await readLocalStorageToken(ownerPage);
     const tokensFromUi = await ui.readInvitationTokens(ownerPage, ACTION_TIMEOUT);
 
+    // Порядок приглашений сервер не обязан сохранять: `invited_usernames` — это
+    // множество слотов, а не упорядоченный список. Поэтому ники сверяем как
+    // множество, а токены связываем с никами по порядку ОДНОГО ответа: строки
+    // таблицы приглашений рендерятся ровно в этом же порядке.
+    const detail = await getLobby(request, ownerToken, lobbyId);
     await test.step('токены из интерфейса совпадают с ответом API владельца', async () => {
-      const detail = await getLobby(request, ownerToken, lobbyId);
       expect(detail.is_owner).toBe(true);
       expect(detail.voting_type).toBe('ranking');
       expect(detail.alternatives).toEqual([...ALTERNATIVES]);
       expect(detail.experts_required).toBe(EXPERTS_REQUIRED);
-      expect(detail.invitations.map((item) => item.username)).toEqual(invitedUsernames);
+      expect([...detail.invitations.map((item) => item.username)].sort()).toEqual(
+        [...invitedUsernames].sort(),
+      );
       expect([...tokensFromUi]).toEqual(detail.invitations.map((item) => item.invite_token));
     });
 
     const tokensByUsername = new Map<string, string>();
-    experts.forEach((expert, index) => {
+    detail.invitations.forEach((invitation, index) => {
       const token = tokensFromUi[index];
-      if (token === undefined) throw new Error(`Нет токена для индекса ${index}`);
-      tokensByUsername.set(expert.credentials.username, token);
+      if (invitation.username === null || token === undefined) {
+        throw new Error(`Приглашение без адресата или токена на позиции ${index}`);
+      }
+      tokensByUsername.set(invitation.username, token);
     });
 
     const expertContexts: BrowserContext[] = [];
@@ -137,9 +145,10 @@ test('владелец создаёт лобби, три эксперта ран
       });
 
       // Фаза A: каждый эксперт открывает страницу голосования, публикуя свой
-      // открытый ключ. Ждать здесь строки ранжирования нельзя: контекст лобби, а
-      // значит и форма оценки, выводится только когда ключи собраны ВСЕ. Поэтому
-      // сначала все открывают страницу, и только потом все голосуют.
+      // открытый ключ. Форма при этом рисуется сразу, но отправить строку можно
+      // лишь когда ключи собраны ВСЕ — иначе попарные маски пары не с чем
+      // посчитать. Поэтому сначала все открывают страницу, и только потом все
+      // голосуют.
       for (const [position] of experts.entries()) {
         const context = expertContexts[position];
         if (context === undefined) throw new Error(`Нет контекста для эксперта ${position}`);
@@ -151,15 +160,15 @@ test('владелец создаёт лобби, три эксперта ран
         });
       }
 
-      // Фаза B: состав закрыт, соль KDF окончательна, форма оценки доступна.
+      // Фаза B: состав закрыт, все ключи опубликованы, форма готова к отправке.
       for (const [position] of experts.entries()) {
         const context = expertContexts[position];
         if (context === undefined) throw new Error(`Нет контекста для эксперта ${position}`);
         const page = context.pages()[0];
         if (page === undefined) throw new Error('Страница эксперта потеряна');
 
-        await test.step(`эксперт ${position + 1} ранжирует и отправляет доли`, async () => {
-          await ui.openVotingPage(page, lobbyId, NAV_TIMEOUT);
+        await test.step(`эксперт ${position + 1} ранжирует и отправляет строку`, async () => {
+          await ui.awaitVotingReady(page, NAV_TIMEOUT);
 
           const vector = RANK_VECTORS[position];
           if (vector === undefined) throw new Error(`Нет вектора рангов для эксперта ${position}`);
@@ -168,17 +177,16 @@ test('владелец создаёт лобби, три эксперта ран
         });
       }
 
-      await test.step('своя сумма столбца опубликована, а своя оценка — нет', async () => {
+      await test.step('каждый эксперт получил подтверждение приёма оценки', async () => {
         for (const context of expertContexts) {
           const page = context.pages()[0];
           if (page === undefined) throw new Error('Страница эксперта потеряна');
-          // Заголовок фазы 2 («Сумма столбца опубликована», PhaseTwoPanel.tsx:54) —
-          // это подтверждение, что слот опубликовал A_k. Раньше здесь искался
-          // «Доли приняты»: такого текста в приложении нет, это был остаток прежней
-          // версии интерфейса, и проверка падала бы не по существу, а по несуществующей строке.
-          await expect(page.getByRole('heading', { name: 'Сумма столбца опубликована' })).toBeVisible({
-            timeout: EXPECT_TIMEOUT,
-          });
+          // После приёма строки форма больше не показывается: у всех, кроме
+          // последнего отправившего, виден барьер ожидания остальных, а у
+          // последнего — сразу экран завершения (сервер посчитал итог).
+          await expect(
+            page.getByRole('heading', { name: /Ваша оценка принята|Голосование завершено/ }),
+          ).toBeVisible({ timeout: EXPECT_TIMEOUT });
         }
       });
 
@@ -196,13 +204,16 @@ test('владелец создаёт лобби, три эксперта ран
         for (const event of parsed) {
           assertFrameShape(event);
         }
-        // Ни один кадр не содержит имён экспертов или их рангов.
+        // Ни один кадр не содержит имён экспертов и ни одного вектора рангов.
+        // Литеральную подстроку 'shares' проверять нельзя: тип кадра
+        // `shares_locked` сам её содержит, а это счётчик, а не данные оценок.
         for (const frame of frames) {
           for (const expert of experts) {
             expect(frame.raw).not.toContain(expert.credentials.username);
           }
-          expect(frame.raw).not.toContain('shares');
-          expect(frame.raw).not.toContain('ranks');
+          for (const vector of RANK_VECTORS) {
+            expect(frame.raw).not.toContain(JSON.stringify(vector));
+          }
         }
       });
 
@@ -215,24 +226,9 @@ test('владелец создаёт лобби, три эксперта ран
         expect([...results.methods]).toEqual(['sum', 'borda', 'kendall_w']);
 
         // Эталон §8.1: R_j = Σ_i r_ij, где r_ij — ранг альтернативы j.
-        //
-        // ВНИМАНИЕ: этот шаг фиксирует найденный дефект приложения, а не ошибку
-        // теста. `RankingInput.tsx:30` строит черновик как
-        // `values: order.map((_, position) => position + 1)` — то есть по ИНДЕКСУ
-        // ПОЗИЦИИ в списке, тогда как контракт payload'а (`splitSecret.ts:158`)
-        // требует `values[alternativeIndex]`. Поэтому перестановка строк
-        // экспертом не доходит до сервера: сервер получает [1,2,3,4] по порядку
-        // объявления альтернатив для КАЖДОГО эксперта и считает итоги по этому
-        // вектору, а не по введённой оценке. Симптом: вместо ожидаемых
-        // [4,5,10,11] приходят [3,6,9,12] = 3·[1,2,3,4].
-        //
-        // Исправление (одна строка в RankingInput.tsx):
-        //   const values = new Array<number>(order.length).fill(0);
-        //   order.forEach((row, position) => { values[row.index] = position + 1; });
-        //   return { values, complete: order.length === alternatives.length };
-        //
-        // Остальные три типа ввода корректны: ScoresInput, SingleChoiceInput и
-        // RankingWithTiesInput индексируют значения по номеру альтернативы.
+        // `RankingInput` адресует ранг индексом АЛЬТЕРНАТИВЫ
+        // (`values[row.index] = position + 1`), поэтому перестановка строк
+        // действительно доходит до сервера и суммы сходятся с эталоном.
         expect(readIndexMap(results.totals)).toEqual([...expectedTotals]);
         expect(readIndexMap(results.borda_scores)).toEqual([...expectedBorda]);
         expect(results.concordance_w).toBeCloseTo(expectedW ?? 0, W_DECIMAL_PLACES);
@@ -308,6 +304,7 @@ function parseFrame(raw: string): ParsedFrame {
 function expectedFrameKeys(type: string): readonly string[] | null {
   if (type === 'lobby_state') return [...LOBBY_STATE_KEYS].sort();
   if (type === 'votes_updated') return [...VOTES_UPDATED_KEYS].sort();
+  if (type === 'shares_locked') return [...SHARES_LOCKED_KEYS].sort();
   if (type === 'error') return ['message', 'type'];
   return null;
 }

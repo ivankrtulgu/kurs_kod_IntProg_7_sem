@@ -18,6 +18,7 @@ export const LOGIN_PASSWORD = '#login-password';
 export const LOBBY_TITLE = '#lobby-title';
 export const LOBBY_DESCRIPTION = '#lobby-desc';
 export const EXPERTS_REQUIRED = '#experts-required';
+export const LOBBY_INVITE = '#lobby-invite';
 
 export const RANK_ROW = 'li.edit-row--drag';
 export const RANK_UP_BUTTON = 'button[aria-label^="Поднять"]';
@@ -26,18 +27,23 @@ const REGISTER_SUBMIT = 'Зарегистрироваться';
 const LOGIN_SUBMIT = 'Войти';
 const CREATE_LOBBY_SUBMIT = 'Создать лобби';
 const VOTE_OPEN = 'Голосовать';
-// Тексты ниже сверялись с текущими компонентами. Интерфейс затем был упрощён до
-// понятного обычному пользователю, и подписи сменились вместе с ним:
-// PhaseOneForm — «Отправить оценку» (в ожидании «Отправляем…»),
-// PhaseTwoPanel — «Ваш ответ принят», ResultsPage.tsx — h3 «Итоги сессии».
+// Тексты ниже сверялись с текущими компонентами. Протокол был переведён на
+// попарные маски, и экран отправки один: вторая фаза (расшифровка «инбокса» и
+// публикация суммы столбца) удалена вместе с `PhaseTwoPanel`.
+//   PhaseOneForm — «Отправить оценку» (пока состав не закрыт — «Сохранить
+//     оценку»: маски невозможно посчитать, пока не собраны ключи всех слотов),
+//   BarrierWait — «Ваша оценка принята» (строка ушла, ждём остальных),
+//   ResultsReadyPanel — «Голосование завершено» (сессия посчитана),
+//   ResultsPage.tsx — h3 «Итоговый рейтинг».
 // Заголовок h1 на странице итогов — это НАЗВАНИЕ ЛОББИ, поэтому искать там
 // «Итоговый рейтинг» бессмысленно: элемента с таким текстом в приложении нет.
 //
 // Обновлять эти строки придётся при каждом переименовании кнопки. Проверяется
 // это само по себе: без прогона в браузере такие описки не видны.
 const VOTE_SUBMIT = 'Отправить оценку';
-const SEALED_HEADING = 'Ваш ответ принят';
-const RESULTS_HEADING = 'Итоги сессии';
+const SEALED_HEADING = 'Ваша оценка принята';
+const DONE_HEADING = 'Голосование завершено';
+const RESULTS_HEADING = 'Итоговый рейтинг';
 
 export async function openPath(page: Page, path: string, timeout: number): Promise<void> {
   await page.goto(path, { waitUntil: 'domcontentloaded', timeout });
@@ -92,8 +98,9 @@ export async function createLobbyThroughUi(
     await page.locator(LOBBY_DESCRIPTION).fill(input.description, { timeout });
   }
 
-  // «Строгое ранжирование» — первая карточка в radiogroup, но выбираем явно.
-  await page.getByRole('radio', { name: /Строгое ранжирование/ }).check({ timeout });
+  // Тип выбирается по `value`, а не по подписи: у карточек «Порядок» и «Порядок с
+  // ничьими» подписи совпадают по первому слову, и поиск по имени поймал бы обе.
+  await page.locator('input[name="voting-type"][value="ranking"]').check({ timeout });
 
   for (const [index, alternative] of input.alternatives.entries()) {
     const label = `Альтернатива ${index + 1}`;
@@ -108,13 +115,10 @@ export async function createLobbyThroughUi(
 
   await page.locator(EXPERTS_REQUIRED).fill(String(input.expertsRequired), { timeout });
 
-  for (const [index, username] of input.invitedUsernames.entries()) {
-    const label = `Имя эксперта ${index + 1}`;
-    if (index > 0) {
-      await page.getByRole('button', { name: '+ Пригласить эксперта' }).click({ timeout });
-    }
-    await page.getByLabel(label, { exact: true }).fill(username, { timeout });
-  }
+  // Приглашение — одно поле на всех: ники через пробел. Разбор строки (цифры = ID,
+  // остальное = ники) живёт в `utils/invites.ts`; сгенерированные ники начинаются
+  // с буквы, поэтому попадут в `invited_usernames`.
+  await page.locator(LOBBY_INVITE).fill(input.invitedUsernames.join(' '), { timeout });
 
   await page.getByRole('button', { name: CREATE_LOBBY_SUBMIT }).click({ timeout });
   // Роль + имя вместо `h1:has-text(...)`: движок has-text требует ровно одну
@@ -164,43 +168,41 @@ export async function joinThroughUi(
 }
 
 /**
- * Переход на страницу ввода строго кнопкой «Голосовать», а не прямым `goto`.
+ * Открыть страницу голосования строго кнопкой «Голосовать», а не прямым `goto`.
  *
  * `useLobbiesStore` не персистится, поэтому при полной перезагрузке URL
  * `/lobbies/{id}/vote` компонент успевает отрендерить состояние
- * `lobby === null` раньше, чем эффект выставит `currentLoading`, и
- * `VotePage.tsx:49` редиректит на страницу лобби — голосование становится
- * недоступно (баг приложения, см. отчёт). Клик по кнопке выполняет
- * клиентский переход, при котором `current` уже заполнен.
+ * `lobby === null` раньше, чем эффект выставит `currentLoading`, и `VotePage`
+ * редиректит на страницу лобби — голосование становится недоступно. Клик по
+ * кнопке выполняет клиентский переход, при котором `current` уже заполнен.
+ *
+ * Отдельным шагом это ещё и монтирует `usePeers`, который публикует открытый
+ * ключ слота: без ключей всех слотов никто не сможет посчитать попарные маски.
  */
-export async function openVotingPage(page: Page, lobbyId: number, timeout: number): Promise<void> {
+export async function enterVotingStage(page: Page, lobbyId: number, timeout: number): Promise<void> {
   // `click` сам дождётся кнопки: до завершения загрузки лобби страница
   // показывает экран отказа, а не кнопку.
   await page.getByRole('button', { name: VOTE_OPEN, exact: true }).click({ timeout });
   await page.waitForURL(`**/lobbies/${lobbyId}/vote`, { timeout });
-  await page.locator(RANK_ROW).first().waitFor({ state: 'visible', timeout });
 }
 
 /**
- * Довести страницу ДО этапа голосования, но НЕ ждать строки ранжирования.
+ * Дождаться готовности формы на уже открытой странице голосования.
  *
- * Зачем отдельная функция, если есть `openVotingPage`: открытый ключ слота
- * публикуется эффектом `usePeers` именно при монтировании `/vote`
- * (`usePeers.ts:198`), а контекст лобби — то, из чего строится соль KDF — выводится
- * только когда ключи собраны ВСЕ (`usePeers.ts:215`, `missing.length === 0`).
- * Поэтому строки ранжирования не появятся ни у кого, пока каждый эксперт не
- * откроет страницу. Сценарий, который открывает страницы по очереди и на каждой
- * ждёт `RANK_ROW`, упирается в таймаут: первый эксперт ждёт второго и третьего, а
- * они ещё не открывали страницу. Это взаимоблокировка структуры сценария, а не
- * сломанный селектор, и подбором текста её не лечится.
+ * Страница открыта `enterVotingStage`, повторный переход сюда не нужен. Форма
+ * рисуется сразу, но кнопка «Отправить оценку» заменяет «Сохранить оценку» ровно
+ * тогда, когда опубликованы ключи ВСЕХ слотов (`peers.ready`): только тогда можно
+ * посчитать попарные маски и отправить строку одним действием. Ждать именно
+ * кнопку, а не факт наличия строк, важно — строки есть уже до сбора ключей.
  *
- * Правильный порядок поэтому двухфазный:
- *   1. `enterVotingStage` для всех экспертов — каждый публикует свой ключ;
- *   2. `openVotingPage` для всех экспертов — теперь состав закрыт и строки есть.
+ * Двухфазный порядок поэтому обязателен: сначала `enterVotingStage` для всех
+ * (каждый публикует ключ), затем `awaitVotingReady` для всех (состав закрыт).
  */
-export async function enterVotingStage(page: Page, lobbyId: number, timeout: number): Promise<void> {
-  await page.getByRole('button', { name: VOTE_OPEN, exact: true }).click({ timeout });
-  await page.waitForURL(`**/lobbies/${lobbyId}/vote`, { timeout });
+export async function awaitVotingReady(page: Page, timeout: number): Promise<void> {
+  await page.locator(RANK_ROW).first().waitFor({ state: 'visible', timeout });
+  await page
+    .getByRole('button', { name: VOTE_SUBMIT, exact: true })
+    .waitFor({ state: 'visible', timeout });
 }
 
 /**
@@ -271,15 +273,18 @@ async function indexOfAlternative(page: Page, alternative: string, timeout: numb
 }
 
 /**
- * Отправка голоса: клик, затем ожидание публикации суммы столбца.
+ * Отправка голоса: клик, затем ожидание подтверждения приёма.
  *
- * Фаза 2 не требует нажатия — страница расшифровывает ящик слота и публикует `A_k`
- * сама, — поэтому признак успеха здесь один: заголовок «Сумма столбца опубликована».
- * Он появляется у каждого слота независимо от того, завершено ли лобби целиком.
+ * Вторая фаза не требует нажатия — расшифровки «инбокса» и публикации суммы
+ * столбца больше нет. Признаков успеха два, и оба допустимы: барьер «Ваша оценка
+ * принята» (строка ушла, ждём остальных) или сразу «Голосование завершено», если
+ * этот слот оказался последним и сервер тут же посчитал итог.
  */
 export async function submitVoteThroughUi(page: Page, timeout: number): Promise<void> {
-  await page.getByRole('button', { name: VOTE_SUBMIT }).click({ timeout });
-  await page.getByRole('heading', { name: SEALED_HEADING }).waitFor({ state: 'visible', timeout });
+  await page.getByRole('button', { name: VOTE_SUBMIT, exact: true }).click({ timeout });
+  await page
+    .getByRole('heading', { name: new RegExp(`^(${SEALED_HEADING}|${DONE_HEADING})$`) })
+    .waitFor({ state: 'visible', timeout });
 }
 
 export async function openResultsPage(page: Page, lobbyId: number, timeout: number): Promise<void> {

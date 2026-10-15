@@ -8,13 +8,11 @@
  *
  * ## Почему голосование идёт через интерфейс, а не через API
  *
- * Прежняя версия этой спеки собирала доли сама (`buildShares` → `submitShares` с
- * `Record<string, number[]>`) и проверяла сервер напрямую. Так было можно ровно до
- * редизайна протокола. Теперь сервер принимает только `ShareBlob[]`
- * (`{alt_index, recipient_slot, ciphertext}`) с `extra="forbid"`, а доли
- * запечатывает браузер: ECDH, HKDF, AES-256-GCM и контекст привязки. Повторить
+ * Сервер принимает только замаскированные строки (`{values, t_value}`) с
+ * `extra="forbid"` и отвергает открытые векторы. Маски считает браузер: попарное
+ * аддитивное маскирование поверх ECDH→HKDF (uint31 на пару слотов). Повторить
  * это в тесте — значило бы продублировать криптографию и проверять её копию, а не
- * приложение; отправить открытые векторы сервер теперь просто отвергнет.
+ * приложение; отправить открытые векторы сервер просто отвергнет.
  *
  * Поэтому setup (аккаунты, лобби, приглашения) остался на API — там клиентской
  * криптографии нет, — а голосование выполняется в настоящем UI, по одному
@@ -22,17 +20,12 @@
  *
  * ## Статус проверки
  *
- * Эта спека как `@playwright/test`-тест НЕ запускалась: runner требует браузеры,
- * установленные через реестр Playwright. Утверждать её зелёной нельзя.
- *
- * Что действительно прогонялось: тот же сценарий в браузере — как
- * `node e2e/manual-browser-check.mjs`, три отдельных контекста Chromium на
- * исполняемом файле из установленного chromium. Итог — `ВСЁ ЗЕЛЁНОЕ`. Там же
- * подтверждено и главное здесь: `totals`, Борда и `W` считаются из публичных
- * сумм, а индивидуальные оценки не появляются ни в ответе, ни в базе.
- *
- * Обе версии нужно держать отдельно: зелёный прогон относится к standalone-скрипту,
- * а не к этим спекам. См. `docs/manual-test.md` §6.
+ * Спека прогоняется как обычный `@playwright/test`-тест и зелёная на живом
+ * docker-стеке: `npx playwright test` в каталоге `e2e` (один воркер). Setup —
+ * на API, голосование — в реальном UI, по одному браузерному контексту на
+ * эксперта. Тот же сценарий дублирует standalone-скрипт
+ * `e2e/manual-browser-check.mjs`; держать их стоит синхронно, но зелёный прогон
+ * здесь относится именно к этой спеке. См. `docs/manual-test.md` §6.
  */
 
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
@@ -98,20 +91,20 @@ test('индивидуальные оценки не утекают ни чер�
         throw new Error(`Нет приглашения для ${expert.credentials.username}`);
       }
       await ui.joinThroughUi(page, lobbyId, token, NAV_TIMEOUT);
-      // Ключ публикуется эффектом usePeers при монтировании /vote, а контекст лобби
-      // выводится только когда ключи собраны все. Поэтому страницу открывают все
-      // сразу, и лишь потом все голосуют — иначе первый упрётся в ожидание второго.
+      // Ключ публикуется эффектом usePeers при монтировании /vote, но отправить
+      // строку можно лишь когда ключи собраны все. Поэтому страницу открывают все
+      // сразу, и лишь потом все голосуют — иначе попарные маски не с чем посчитать.
       await ui.enterVotingStage(page, lobbyId, NAV_TIMEOUT);
       void position;
     }
 
-    // ── фаза B: оценка и отправка долей ─────────────────────────────────────
+    // ── фаза B: оценка и отправка замаскированной строки ────────────────────
     for (const [position, expert] of experts.entries()) {
       const page = pages[position];
       if (page === undefined) throw new Error('Страница эксперта потеряна');
       const vector = scenario.rankVectors[position];
       if (vector === undefined) throw new Error('Нет вектора рангов');
-      await ui.openVotingPage(page, lobbyId, NAV_TIMEOUT);
+      await ui.awaitVotingReady(page, NAV_TIMEOUT);
       await ui.applyRankOrder(page, orderForVector(vector, alternatives), ACTION_TIMEOUT);
       await ui.submitVoteThroughUi(page, EXPECT_TIMEOUT);
       void expert;
@@ -158,6 +151,8 @@ test('индивидуальные оценки не утекают ни чер�
         'scores',
         'single_choice',
         'ranking_with_ties',
+        'lower_better',
+        'higher_better',
         'completed',
         'active',
       ]);
@@ -185,8 +180,15 @@ test('индивидуальные оценки не утекают ни чер�
       const detail = await getLobby(request, expert.token, lobbyId);
       expect(detail.invitations).toEqual([]);
       expect(detail.is_owner).toBe(false);
+      // `invite_token` — часть контракта, поэтому голая подстрока 'invite_token'
+      // матчит имя поля, а не секрет. Правильная проверка: своё приглашение
+      // погашено входом (поле пусто), а значения токенов наружу не выходят.
+      expect(detail.invite_token).toBeNull();
       const raw = await getLobbyRaw(request, expert.token, lobbyId);
-      expect(JSON.stringify(raw.body)).not.toContain('invite_token');
+      const text = JSON.stringify(raw.body);
+      for (const inviteToken of Object.values(tokensByUsername)) {
+        expect(text).not.toContain(inviteToken);
+      }
     });
 
     await test.step('аудит недоступен эксперту и не содержит паролей', async () => {

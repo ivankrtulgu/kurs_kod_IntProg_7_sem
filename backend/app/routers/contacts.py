@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Annotated
 
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from app.auth.deps import CurrentUser, get_current_user
 from app.database import get_pool
@@ -115,7 +115,7 @@ async def edit_contact(
 async def forget_contact(
     contact_id: int,
     user: Annotated[CurrentUser, Depends(get_current_user)],
-) -> None:
+) -> Response:
     """Forget a person on both sides. Unknown ids are a 204 too: already correct.
 
     Both sides are removed because approval was mutual. Deleting only your own row
@@ -124,6 +124,7 @@ async def forget_contact(
     address book", because the row blocking it is theirs.
     """
     await get_pool().execute(_DELETE_CONTACT_SQL, user.id, contact_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 __all__ = ["ContactPatch", "ContactView", "router"]

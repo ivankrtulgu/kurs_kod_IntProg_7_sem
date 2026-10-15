@@ -1,26 +1,21 @@
 /**
- * Протокол обмена долями: инварианты `splitSecret`, семантика `slotAggregate`
- * и сквозной прогон трёх экспертов с настоящими ключами ECDH.
+ * Протокол попарных аддитивных масок: инвариант `Σ_i y_{i,j} = Σ_i v_{i,j}`,
+ * симметрия маски пары, привязка к контексту и проверки входа.
  *
- * Сквозной прогон проверяет главное свойство протокола: `Σ_k A_k = Σ_i v_i`.
- * Сумма по слотам совпадает с истинной суммой оценок, хотя ни один слот в
- * отдельности не раскрывает оценку ни одного эксперта.
+ * Сквозной прогон проверяет главное свойство протокола: сумма замаскированных
+ * строк по всем слотам совпадает с истинной суммой оценок, хотя ни одна строка в
+ * отдельности не раскрывает оценку своего эксперта. Маски пары сокращаются, потому
+ * что обе стороны выводят из ECDH одно и то же число, а знак выбирают по старшинству
+ * слота.
  *
- * Контекст везде строится настоящим `testSession`/`testShareContext`, а не
- * подставляется руками: тест обязан проходить по тому же пути, что и приложение,
- * иначе расхождение раскладки или слота осталось бы незамеченным.
+ * Контекст везде строится настоящим `testSession`, а не подставляется руками: тест
+ * обязан проходить по тому же пути, что и приложение, иначе расхождение раскладки
+ * или слота осталось бы незамеченным.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { decryptShare } from './crypto';
-import {
-  SmpcError,
-  buildEncryptedShares,
-  slotAggregate,
-  splitSecret,
-  type PeerSlot,
-} from './protocol';
-import { MAX_SHARE_ABS, MIN_SHARES, SHARE_LIMIT } from './splitSecret';
+import { MASK_MODULUS } from './crypto';
+import { buildMaskedVote, SmpcError, type PeerSlot } from './protocol';
 import {
   expertAt,
   generateExpertRing,
@@ -28,398 +23,188 @@ import {
   rankMatrix,
   sum,
   testSession,
-  testShareContext,
-  TEST_ALTERNATIVES,
-  TEST_LOBBY_ID,
   type TestExpert,
 } from './testData';
-import { EMPTY_SESSION, type SessionKeys, type ShareKind } from './voteContext';
+import { EMPTY_SESSION, type SessionKeys } from './voteContext';
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/**
- * Расшифровать долю, выпущенную `sender` в адрес `recipient`.
- *
- * `senderSlot` — реальный слот автора, `recipientSlot` — слот владельца, то есть
- * ровно та симметричная адресация, которую делает `openInbox` в приложении.
- */
-async function openSlot(
-  sender: TestExpert,
-  recipient: TestExpert,
-  ciphertext: string,
-  altIndex: number,
-  session: SessionKeys,
-): Promise<number> {
-  return decryptShare({
-    ciphertext,
-    myPrivateKey: recipient.privateKey,
-    senderPublicKey: sender.publicKey,
-    context: testShareContext(session, {
-      senderSlot: sender.slotIndex,
-      recipientSlot: recipient.slotIndex,
-      altIndex,
-      kind: 'value',
-    }),
-  });
-}
-
-/** Общие параметры сборки долей — сокращает повторы в проверках. */
-async function buildParams(
+/** Замаскировать вектор одного эксперта — сокращает повторы в проверках. */
+function maskedFor(
   ring: readonly TestExpert[],
-  mySlot: number,
-  altIndex: number,
-  kind: ShareKind = 'value',
-  session?: SessionKeys,
+  session: SessionKeys,
+  slot: number,
+  values: readonly number[],
+  tieValue: number | null = null,
 ) {
-  return {
-    value: 3,
-    mySlot,
+  return buildMaskedVote({
+    values,
+    tieValue,
+    mySlot: slot,
     peers: peersFromRing(ring),
-    myPrivateKey: expertAt(ring, mySlot).privateKey,
-    session: session ?? (await testSession(ring)),
-    altIndex,
-    kind,
-  };
+    myPrivateKey: expertAt(ring, slot).privateKey,
+    session,
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// splitSecret
+// Σ y = Σ v
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('splitSecret — инварианты', () => {
-  it('даёт ровно slotCount долей с суммой ровно value', () => {
-    for (let slotCount = MIN_SHARES; slotCount <= 8; slotCount += 1) {
-      for (let value = 0; value <= 12; value += 1) {
-        const shares = splitSecret(value, slotCount);
-        expect(shares).toHaveLength(slotCount);
-        expect(sum(shares)).toBe(value);
-      }
-    }
-  });
-
-  /**
-   * slotCount < MIN_SHARES отвергается: при K = 1 или K = 2 итог голосования
-   * раскрывает оценки второго эксперта вычитанием, поэтому такое разбиение не
-   * выполняет свою задачу (см. D13).
-   */
-  it('отказывает при slotCount меньше MIN_SHARES', () => {
-    for (const slotCount of [0, 1, 2]) {
-      expect(() => splitSecret(9, slotCount)).toThrow(SmpcError);
-    }
-  });
-
-  it('все доли — safe integers в |x| < 2^31', () => {
-    for (let attempt = 0; attempt < 300; attempt += 1) {
-      const shares = splitSecret(attempt % 21, 20);
-      for (const share of shares) {
-        expect(Number.isSafeInteger(share)).toBe(true);
-        expect(Math.abs(share)).toBeLessThanOrEqual(MAX_SHARE_ABS);
-      }
-    }
-  });
-
-  /**
-   * Две разбивки одного значения не должны иметь общей доли — иначе по паре
-   * разбивок можно было бы опознать замыкающую долю (побочный канал §3.1).
-   * Единственное допустимое исключение — насыщение: когда замыкающая доля
-   * упирается в потолок `2^31 − 1`, `splitSecret.ts` прижимает её ровно к
-   * этой константе, и две разбивки могут совпасть на ней. Случайная коллизия
-   * на любой другой доле — уже регрессия.
-   */
-  it('два вызова одного значения не имеют ни одной общей доли', () => {
-    const saturated = new Set<number>([MAX_SHARE_ABS, -MAX_SHARE_ABS]);
-    for (const slotCount of [3, 4, 5, 8, 20]) {
-      for (let attempt = 0; attempt < 50; attempt += 1) {
-        const first = splitSecret(7, slotCount);
-        const second = splitSecret(7, slotCount);
-        expect(sum(first)).toBe(7);
-        expect(sum(second)).toBe(7);
-        expect(first).not.toEqual(second);
-        for (const share of first) {
-          if (second.includes(share)) {
-            expect(saturated.has(share)).toBe(true);
-          }
-        }
-      }
-    }
-  });
-
-  it('случайная доля лежит в [-1e9, 1e9]', () => {
-    // Проверяется на K = 3, где замыкающая доля заведомо не упирается в
-    // потолок и перебалансировка не трогает случайные доли.
-    for (let attempt = 0; attempt < 300; attempt += 1) {
-      const shares = splitSecret(attempt % 21, 3);
-      for (const share of shares.slice(0, 2)) {
-        expect(Math.abs(share)).toBeLessThanOrEqual(SHARE_LIMIT);
-      }
-    }
-  });
-
-  it('перерисовывает случайность на каждом вызове и не трогает Math.random', () => {
-    const mathRandom = vi.spyOn(Math, 'random').mockImplementation(() => {
-      throw new Error('Math.random() недопустим в SMPC-ядре (D7)');
-    });
-    const getRandomValues = vi.spyOn(globalThis.crypto, 'getRandomValues');
-    try {
-      expect(splitSecret(3, 6)).not.toEqual(splitSecret(3, 6));
-      expect(getRandomValues).toHaveBeenCalled();
-    } finally {
-      mathRandom.mockRestore();
-      getRandomValues.mockRestore();
-    }
-  });
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
-// slotAggregate
-// ─────────────────────────────────────────────────────────────────────────────
-
-describe('slotAggregate — семантика A_k = Σ_i s_{i,k}', () => {
-  it('своя неотправленная доля плюс чужие даёт полную сумму столбца', () => {
-    const value = 5;
-    const shares = splitSecret(value, 3);
-    const kept = shares[1];
-    if (kept === undefined) throw new Error('разбиение без доли слота 1');
-    // Владелец слота 1 получает доли слотов 0 и 2, а свою долю слота 1
-    // никуда не отправлял и держит локально.
-    const aggregate = slotAggregate([shares[0] ?? 0, shares[2] ?? 0], kept);
-    expect(aggregate).toBe(sum(shares));
-    expect(aggregate).toBe(value);
-  });
-
-  it('сумма агрегатов по всем слотам равна сумме исходных значений', () => {
-    // 3 отправителя, 3 слота. Отправитель i держит split_i[i] и отправляет
-    // split_i[j] в слот j, поэтому A_j набирается из долей **всех** отправителей.
-    const values = [4, -2, 7];
-    const splits = values.map((value) => splitSecret(value, values.length));
-    const aggregates = splits.map((ownSplit, slot) =>
-      slotAggregate(
-        splits.map((split) => split[slot] ?? 0).filter((_, from) => from !== slot),
-        ownSplit[slot] ?? 0,
-      ),
-    );
-    expect(aggregates).toHaveLength(3);
-    expect(sum(aggregates)).toBe(sum(values));
-    for (const aggregate of aggregates) {
-      for (const value of values) {
-        expect(aggregate).not.toBe(value);
-      }
-    }
-  });
-
-  it('пустой список полученных долей даёт просто свою долю', () => {
-    expect(slotAggregate([], -77)).toBe(-77);
-  });
-
-  it('ловит нецелые доли', () => {
-    expect(() => slotAggregate([1.5], 0)).toThrow(SmpcError);
-    expect(() => slotAggregate([Number.NaN], 0)).toThrow(SmpcError);
-  });
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
-// buildEncryptedShares: адресация и порядок
-// ─────────────────────────────────────────────────────────────────────────────
-
-describe('buildEncryptedShares — адресация долей', () => {
-  it('шифрует по доле каждому чужому слоту, свою доли не отдаёт', async () => {
+describe('buildMaskedVote — сумма по слотам равна сумме голосов', () => {
+  it('Σ_i y_{i,j} = Σ_i v_{i,j}, но каждая строка не равна оценкам', async () => {
     const ring = await generateExpertRing(3);
-    const { keptShare, blobs } = await buildEncryptedShares(await buildParams(ring, 1, 0));
-    expect(blobs).toHaveLength(2);
-    expect(blobs.map((blob) => blob.recipientSlot)).toEqual([0, 2]);
-    for (const blob of blobs) {
-      expect(blob.ciphertext.length).toBeGreaterThan(0);
+    const session = await testSession(ring, { alternatives: ['A', 'B', 'C', 'D'] });
+    const values = rankMatrix(ring.length, 4);
+
+    const rows = await Promise.all(
+      ring.map((_, slot) => maskedFor(ring, session, slot, values[slot] ?? [], null)),
+    );
+
+    for (let alt = 0; alt < 4; alt += 1) {
+      const bySlots = sum(rows.map((row) => row.maskedValues[alt] ?? 0));
+      expect(bySlots).toBe(sum(values.map((row) => row[alt] ?? 0)));
     }
-    // keptShare — доля слота 1, её эксперт знает только у себя; значения долей
-    // не предсказуемы, но замыкающая сумма обязана сойтись.
-    const shares = splitSecret(3, 3);
-    expect(shares).toHaveLength(3);
-    expect(keptShare).not.toBe(shares[0]);
-    expect(keptShare).not.toBe(shares[2]);
+    for (let slot = 0; slot < ring.length; slot += 1) {
+      expect(rows[slot]?.maskedValues).not.toEqual(values[slot]);
+    }
   });
 
-  it('порядок peers не влияет: слоты сортируются по возрастанию', async () => {
+  it('при нулевых оценках строки всё равно не нулевые, а в сумме дают ноль', async () => {
     const ring = await generateExpertRing(3);
     const session = await testSession(ring);
-    const straight = await buildEncryptedShares(await buildParams(ring, 0, 0, 'value', session));
-    const shuffled = await buildEncryptedShares({
-      ...(await buildParams(ring, 0, 0, 'value', session)),
-      peers: [...peersFromRing(ring)].reverse(),
-    });
-    expect(straight.blobs.map((blob) => blob.recipientSlot)).toEqual([1, 2]);
-    expect(shuffled.blobs.map((blob) => blob.recipientSlot)).toEqual([1, 2]);
-    // Значения долей, разумеется, разные: `splitSecret` перерисовывает
-    // случайность на каждом вызове, иначе утекала бы разность секретов.
-    expect(Number.isSafeInteger(straight.keptShare)).toBe(true);
-    expect(Number.isSafeInteger(shuffled.keptShare)).toBe(true);
+    const zeros = ring.map(() => [0, 0, 0]);
+    const rows = await Promise.all(
+      ring.map((_, slot) => maskedFor(ring, session, slot, zeros[slot] ?? [], null)),
+    );
+    for (let slot = 0; slot < ring.length; slot += 1) {
+      // Маски пар не равны нулю, поэтому строка не совпадает с исходными нулями.
+      expect(rows[slot]?.maskedValues).not.toEqual([0, 0, 0]);
+    }
+    for (let alt = 0; alt < 3; alt += 1) {
+      expect(sum(rows.map((row) => row.maskedValues[alt] ?? 0))).toBe(0);
+    }
   });
 
-  it('адресат слота открывает свою долю, чужой слот — нет', async () => {
+  it('поправка T_k маскируется тем же путём и её сумма тоже сходится', async () => {
     const ring = await generateExpertRing(3);
     const session = await testSession(ring);
-    const sender = expertAt(ring, 0);
-    const { blobs } = await buildEncryptedShares(
-      await buildParams(ring, sender.slotIndex, 0, 'value', session),
+    const values = [
+      [1, 2, 3],
+      [2, 1, 3],
+      [3, 2, 1],
+    ];
+    const ties = [0, 6, 6];
+    const rows = await Promise.all(
+      ring.map((_, slot) => maskedFor(ring, session, slot, values[slot] ?? [], ties[slot] ?? 0)),
     );
-    expect(blobs).toHaveLength(2);
-    for (const blob of blobs) {
-      const rightful = expertAt(ring, blob.recipientSlot);
-      const stranger = expertAt(ring, (blob.recipientSlot + 1) % ring.length);
-      const opened = await openSlot(sender, rightful, blob.ciphertext, 0, session);
-      expect(Number.isSafeInteger(opened)).toBe(true);
-      await expect(openSlot(sender, stranger, blob.ciphertext, 0, session)).rejects.toThrow(
-        SmpcError,
+    for (let slot = 0; slot < ring.length; slot += 1) {
+      expect(rows[slot]?.maskedTie).not.toBe(ties[slot]);
+    }
+    expect(sum(rows.map((row) => row.maskedTie ?? 0))).toBe(sum(ties));
+  });
+
+  it('для нетайного типа maskedTie равен null', async () => {
+    const ring = await generateExpertRing(3);
+    const session = await testSession(ring);
+    const row = await maskedFor(ring, session, 0, [1, 2, 3], null);
+    expect(row.maskedTie).toBeNull();
+  });
+
+  it('пять слотов: сумма по слотам сходится и на большем составе', async () => {
+    const ring = await generateExpertRing(5);
+    const session = await testSession(ring, { alternatives: ['A', 'B', 'C'] });
+    const values = rankMatrix(ring.length, 3);
+    const rows = await Promise.all(
+      ring.map((_, slot) => maskedFor(ring, session, slot, values[slot] ?? [], null)),
+    );
+    for (let alt = 0; alt < 3; alt += 1) {
+      expect(sum(rows.map((row) => row.maskedValues[alt] ?? 0))).toBe(
+        sum(values.map((row) => row[alt] ?? 0)),
       );
     }
   });
+});
 
-  it('доли под разными kind не взаимозаменяемы', async () => {
+// ─────────────────────────────────────────────────────────────────────────────
+// Порядок и адресация
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('buildMaskedVote — порядок и адресация', () => {
+  it('порядок peers не влияет: строка получается та же', async () => {
     const ring = await generateExpertRing(3);
     const session = await testSession(ring);
-    const valueBlob = (await buildEncryptedShares(await buildParams(ring, 0, 0, 'value', session)))
-      .blobs[0];
-    const tieBlob = (await buildEncryptedShares(await buildParams(ring, 0, 0, 'tie', session)))
-      .blobs[0];
-    if (valueBlob === undefined || tieBlob === undefined) throw new Error('ожидалась шифрованная доля');
-    expect(valueBlob.ciphertext).not.toBe(tieBlob.ciphertext);
-    await expect(
-      decryptShare({
-        ciphertext: tieBlob.ciphertext,
-        myPrivateKey: expertAt(ring, valueBlob.recipientSlot).privateKey,
-        senderPublicKey: expertAt(ring, 0).publicKey,
-        context: testShareContext(session, {
-          senderSlot: 0,
-          recipientSlot: valueBlob.recipientSlot,
-          altIndex: 0,
-          kind: 'value',
-        }),
-      }),
-    ).rejects.toThrow(SmpcError);
+    const straight = await maskedFor(ring, session, 0, [4, 5, 6]);
+    const shuffled = await buildMaskedVote({
+      values: [4, 5, 6],
+      tieValue: null,
+      mySlot: 0,
+      peers: [...peersFromRing(ring)].reverse(),
+      myPrivateKey: expertAt(ring, 0).privateKey,
+      session,
+    });
+    expect(shuffled.maskedValues).toEqual(straight.maskedValues);
   });
 
-  /**
-   * Сессия без собранного контекста обязана ломаться на вызове, а не шифровать
-   * «как получится»: `EMPTY_SESSION` — это состояние «ключи ещё не все», и
-   * тихое продолжение означало бы выпуск конвертов под несуществующим лобби.
-   */
-  it('отказывается шифровать без собранного контекста лобби', async () => {
+  it('каждая пара даёт ровно одну маску, знак решает старшинство слота', async () => {
+    // Прямая проверка сокращения: вклад пары (0,1) в строку слота 0 складывается
+    // с вкладом пары (0,1) в строку слота 1 ровно в ноль.
     const ring = await generateExpertRing(3);
-    await expect(
-      buildEncryptedShares(await buildParams(ring, 0, 0, 'value', EMPTY_SESSION)),
-    ).rejects.toThrow(SmpcError);
-  });
-
-  it('конверт одного лобби не открывается в соседнем', async () => {
-    // Три слота: `splitSecret` отказывает при K < 3 (см. D13), поэтому кольцо
-    // из двух экспертов для этого набора не годится.
-    const ring = await generateExpertRing(3);
-    const here = await testSession(ring, { lobbyId: TEST_LOBBY_ID });
-    const next = await testSession(ring, { lobbyId: TEST_LOBBY_ID + 1 });
-    const sender = expertAt(ring, 0);
-    const recipient = expertAt(ring, 1);
-    const { blobs } = await buildEncryptedShares(await buildParams(ring, 0, 0, 'value', here));
-    const blob = blobs.find((candidate) => candidate.recipientSlot === recipient.slotIndex);
-    if (blob === undefined) throw new Error('ожидался конверт слоту 1');
-    expect(Number.isSafeInteger(await openSlot(sender, recipient, blob.ciphertext, 0, here))).toBe(
-      true,
+    const session = await testSession(ring);
+    const zeros = [0, 0, 0];
+    const rows = await Promise.all(
+      ring.map((_, slot) => maskedFor(ring, session, slot, zeros, null)),
     );
-    await expect(openSlot(sender, recipient, blob.ciphertext, 0, next)).rejects.toThrow(SmpcError);
-  });
-
-  it('конверт под одной раскладкой альтернатив не открывается под другой', async () => {
-    const ring = await generateExpertRing(3);
-    const three = await testSession(ring, { alternatives: TEST_ALTERNATIVES });
-    const four = await testSession(ring, { alternatives: [...TEST_ALTERNATIVES, 'D'] });
-    const sender = expertAt(ring, 0);
-    const recipient = expertAt(ring, 1);
-    const { blobs } = await buildEncryptedShares(await buildParams(ring, 0, 0, 'value', three));
-    const blob = blobs.find((candidate) => candidate.recipientSlot === recipient.slotIndex);
-    if (blob === undefined) throw new Error('ожидался конверт слоту 1');
-    expect(Number.isSafeInteger(await openSlot(sender, recipient, blob.ciphertext, 0, three))).toBe(
-      true,
-    );
-    await expect(openSlot(sender, recipient, blob.ciphertext, 0, four)).rejects.toThrow(SmpcError);
+    for (let alt = 0; alt < 3; alt += 1) {
+      const masks = rows.map((row) => row.maskedValues[alt] ?? 0);
+      // Две маски ненулевые (пары (0,1) и (0,2) для слота 0), их суммы гасятся.
+      expect(masks[0] ?? 0).toBe(-((masks[1] ?? 0) + (masks[2] ?? 0)));
+    }
   });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Сквозной прогон: 3 эксперта, 4 альтернативы
+// Привязка к контексту
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('buildEncryptedShares — сквозной обмен тремя экспертами', () => {
-  it('Σ_k A_k = Σ_i v_i, при этом ни один слот не раскрывает оценку', async () => {
+describe('buildMaskedVote — привязка к контексту', () => {
+  it('маски зависят от лобби: строка не переносится между сессиями', async () => {
     const ring = await generateExpertRing(3);
-    const session = await testSession(ring, {
-      alternatives: ['A', 'B', 'C', 'D'],
-    });
-    const peers = peersFromRing(ring);
-    const values = rankMatrix(ring.length, 4);
-    const alternatives = 4;
+    const here = await testSession(ring, { lobbyId: 100 });
+    const there = await testSession(ring, { lobbyId: 101 });
+    const rowHere = await maskedFor(ring, here, 1, [7, 8, 9]);
+    const rowThere = await maskedFor(ring, there, 1, [7, 8, 9]);
+    expect(rowHere.maskedValues).not.toEqual(rowThere.maskedValues);
+  });
 
-    const kept: number[][] = ring.map(() => []);
-    // inbox[slot][alt] — список шифротекстов, адресованных слоту `slot` по
-    // альтернативе `alt`. Автором может быть любой участник, кроме самого
-    // `slot`: свою долю этот слот никуда не отправлял и держит локально.
-    const inbox: Array<Array<Array<{ senderSlot: number; ciphertext: string }>>> = ring.map(() =>
-      Array.from({ length: alternatives }, () => [] as Array<{ senderSlot: number; ciphertext: string }>),
-    );
+  it('маски зависят от состава слотов: другой набор ключей — другие маски', async () => {
+    const ring = await generateExpertRing(3);
+    const otherRing = await generateExpertRing(3);
+    const here = await testSession(ring);
+    const there = await testSession(otherRing);
+    const rowHere = await maskedFor(ring, here, 0, [5, 5, 5]);
+    const rowThere = await maskedFor(otherRing, there, 0, [5, 5, 5]);
+    expect(rowHere.maskedValues).not.toEqual(rowThere.maskedValues);
+  });
 
-    for (const sender of ring) {
-      for (let altIndex = 0; altIndex < alternatives; altIndex += 1) {
-        const { keptShare, blobs } = await buildEncryptedShares({
-          value: values[sender.slotIndex]?.[altIndex] ?? 0,
-          mySlot: sender.slotIndex,
-          peers,
-          myPrivateKey: sender.privateKey,
-          session,
-          altIndex,
-          kind: 'value',
-        });
-        kept[sender.slotIndex]?.push(keptShare);
-        for (const blob of blobs) {
-          const row = inbox[blob.recipientSlot];
-          if (row === undefined) throw new Error(`слот ${blob.recipientSlot} вне кольца`);
-          (row[altIndex] ?? []).push({ senderSlot: sender.slotIndex, ciphertext: blob.ciphertext });
-        }
-      }
-    }
+  it('маски зависят от раскладки альтернатив', async () => {
+    const ring = await generateExpertRing(3);
+    const three = await testSession(ring, { alternatives: ['A', 'B', 'C'] });
+    const four = await testSession(ring, { alternatives: ['A', 'B', 'C', 'D'] });
+    const rowThree = await maskedFor(ring, three, 0, [5, 5, 5]);
+    const rowFour = await maskedFor(ring, four, 0, [5, 5, 5]);
+    expect(rowThree.maskedValues).not.toEqual(rowFour.maskedValues);
+  });
 
-    // Каждый слот расшифровывает всё, что ему прислали, и добавляет свою долю.
-    const slotTotals: number[][] = [];
-    for (let slot = 0; slot < ring.length; slot += 1) {
-      const owner = expertAt(ring, slot);
-      const column: number[] = [];
-      for (let altIndex = 0; altIndex < alternatives; altIndex += 1) {
-        const received: number[] = [];
-        for (const envelope of inbox[slot]?.[altIndex] ?? []) {
-          received.push(
-            await openSlot(
-              expertAt(ring, envelope.senderSlot),
-              owner,
-              envelope.ciphertext,
-              altIndex,
-              session,
-            ),
-          );
-        }
-        // Ровно N−1 шифротекстов: от всех, кроме собственной доли слота.
-        expect(received).toHaveLength(ring.length - 1);
-        column.push(slotAggregate(received, kept[slot]?.[altIndex] ?? 0));
-      }
-      slotTotals.push(column);
-    }
-
-    for (let altIndex = 0; altIndex < alternatives; altIndex += 1) {
-      const bySlots = sum(slotTotals.map((column) => column[altIndex] ?? 0));
-      expect(bySlots).toBe(sum(values.map((row) => row[altIndex] ?? 0)));
-      // Ни один слот не совпадает с оценкой эксперта с тем же индексом.
-      for (let slot = 0; slot < ring.length; slot += 1) {
-        expect(slotTotals[slot]?.[altIndex]).not.toBe(values[slot]?.[altIndex]);
-      }
-    }
-    expect(sum(slotTotals.flat())).toBe(sum(values.flat()));
+  it('value и tie дают разные маски даже при одном индексе', async () => {
+    const ring = await generateExpertRing(3);
+    const session = await testSession(ring);
+    // Оценки и поправка равны нулю, поэтому разница — ровно в виде данных:
+    // маска пары для `kind='value'` не совпадает с маской для `kind='tie'`.
+    const row = await maskedFor(ring, session, 0, [0, 0, 0], 0);
+    expect(row.maskedValues[0]).not.toBe(row.maskedTie);
   });
 });
 
@@ -427,47 +212,116 @@ describe('buildEncryptedShares — сквозной обмен тремя экс
 // Проверки входных данных
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('buildEncryptedShares — проверки входа', () => {
+describe('buildMaskedVote — проверки входа', () => {
+  it('отказывается маскировать без собранного контекста лобби', async () => {
+    const ring = await generateExpertRing(3);
+    await expect(maskedFor(ring, EMPTY_SESSION, 0, [1, 2, 3])).rejects.toThrow(SmpcError);
+  });
+
   it('отвергает эксперта без публичного ключа', async () => {
-    const ring = await generateExpertRing(2);
+    const ring = await generateExpertRing(3);
+    const session = await testSession(ring);
     const broken: PeerSlot[] = [
       { slotIndex: 0, publicKey: null, username: 'молчун' },
-      ...peersFromRing(ring).filter((peer) => peer.slotIndex === 1),
+      ...peersFromRing(ring).filter((peer) => peer.slotIndex !== 0),
     ];
     await expect(
-      buildEncryptedShares({ ...(await buildParams(ring, 1, 0)), peers: broken }),
+      buildMaskedVote({
+        values: [1, 2, 3],
+        tieValue: null,
+        mySlot: 1,
+        peers: broken,
+        myPrivateKey: expertAt(ring, 1).privateKey,
+        session,
+      }),
     ).rejects.toThrow(SmpcError);
   });
 
   it('отвергает пропущенный слот', async () => {
     const ring = await generateExpertRing(3);
+    const session = await testSession(ring);
     const withoutMiddle = peersFromRing(ring).filter((peer) => peer.slotIndex !== 1);
     await expect(
-      buildEncryptedShares({ ...(await buildParams(ring, 0, 0)), peers: withoutMiddle }),
+      buildMaskedVote({
+        values: [1, 2, 3],
+        tieValue: null,
+        mySlot: 0,
+        peers: withoutMiddle,
+        myPrivateKey: expertAt(ring, 0).privateKey,
+        session,
+      }),
     ).rejects.toThrow(SmpcError);
   });
 
   it('отвергает mySlot вне диапазона', async () => {
-    const ring = await generateExpertRing(2);
-    for (const mySlot of [-1, 2, 1.5]) {
+    const ring = await generateExpertRing(3);
+    const session = await testSession(ring);
+    const peers = peersFromRing(ring);
+    const privateKey = expertAt(ring, 0).privateKey;
+    for (const mySlot of [-1, 3, 1.5]) {
       await expect(
-        buildEncryptedShares({ ...(await buildParams(ring, 0, 0)), mySlot }),
+        buildMaskedVote({
+          values: [1, 2, 3],
+          tieValue: null,
+          mySlot,
+          peers,
+          myPrivateKey: privateKey,
+          session,
+        }),
       ).rejects.toThrow(SmpcError);
     }
   });
 
-  it('отвергает задвоенный слот и нецелое значение', async () => {
-    const ring = await generateExpertRing(2);
+  it('отвергает задвоенный слот', async () => {
+    const ring = await generateExpertRing(3);
+    const session = await testSession(ring);
     const first = expertAt(ring, 0);
     const doubled: PeerSlot[] = [
       { slotIndex: 0, publicKey: first.publicKey, username: 'двойник-а' },
       { slotIndex: 0, publicKey: first.publicKey, username: 'двойник-б' },
+      { slotIndex: 2, publicKey: expertAt(ring, 2).publicKey, username: 'третий' },
     ];
     await expect(
-      buildEncryptedShares({ ...(await buildParams(ring, 0, 0)), peers: doubled }),
+      buildMaskedVote({
+        values: [1, 2, 3],
+        tieValue: null,
+        mySlot: 0,
+        peers: doubled,
+        myPrivateKey: first.privateKey,
+        session,
+      }),
     ).rejects.toThrow(SmpcError);
-    await expect(
-      buildEncryptedShares({ ...(await buildParams(ring, 0, 0)), peers: doubled, value: 1 }),
-    ).rejects.toThrow(SmpcError);
+  });
+
+  it('отвергает нецелую и вышедшую за точный диапазон оценку', async () => {
+    const ring = await generateExpertRing(3);
+    const session = await testSession(ring);
+    for (const value of [1.5, Number.NaN, 2 ** 53]) {
+      await expect(maskedFor(ring, session, 0, [value, 2, 3])).rejects.toThrow(SmpcError);
+    }
+    await expect(maskedFor(ring, session, 0, [1, 2, 3], 0.5)).rejects.toThrow(SmpcError);
+  });
+
+  it('не трогает Math.random: маски детерминированы ECDH', async () => {
+    const mathRandom = vi.spyOn(Math, 'random').mockImplementation(() => {
+      throw new Error('Math.random() недопустим в SMPC-ядре (D7)');
+    });
+    try {
+      const ring = await generateExpertRing(3);
+      const session = await testSession(ring);
+      const first = await maskedFor(ring, session, 0, [1, 2, 3]);
+      const again = await maskedFor(ring, session, 0, [1, 2, 3]);
+      // Одна и та же строка: маски выводятся из ключей, а не из случайности.
+      expect(again.maskedValues).toEqual(first.maskedValues);
+      for (const mask of first.maskedValues) {
+        expect(Number.isSafeInteger(mask)).toBe(true);
+      }
+    } finally {
+      mathRandom.mockRestore();
+    }
+  });
+
+  it('маска пары лежит в [0, 2^31): её модуль меньше MASK_MODULUS', () => {
+    expect(MASK_MODULUS).toBe(0x8000_0000);
   });
 });

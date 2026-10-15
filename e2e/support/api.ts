@@ -129,6 +129,7 @@ function parseLobbySummaryFields(
     id: requireInteger(source, 'id', context),
     owner_id: requireInteger(source, 'owner_id', context),
     title: requireString(source, 'title', context),
+    description: requireNullableString(source, 'description', context),
     voting_type: requireString(source, 'voting_type', context),
     status: requireString(source, 'status', context),
     experts_required: requireInteger(source, 'experts_required', context),
@@ -140,6 +141,8 @@ function parseLobbySummaryFields(
     is_owner: requireBoolean(source, 'is_owner', context),
     has_voted: requireBoolean(source, 'has_voted', context),
     my_slot: requireNullableInteger(source, 'my_slot', context),
+    invite_token: requireNullableString(source, 'invite_token', context),
+    joined: requireBoolean(source, 'joined', context),
   };
 }
 
@@ -160,7 +163,6 @@ export function parseLobbyDetail(value: unknown, context: string): LobbyDetailVi
   expectExactKeys(source, LOBBY_DETAIL_KEYS, context);
   return {
     ...parseLobbySummaryFields(source, context),
-    description: requireNullableString(source, 'description', context),
     alternatives: requireStringArray(source, 'alternatives', context),
     score_min: requireNullableNumber(source, 'score_min', context),
     score_max: requireNullableNumber(source, 'score_max', context),

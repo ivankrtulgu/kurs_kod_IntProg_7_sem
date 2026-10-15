@@ -1,21 +1,17 @@
 /**
- * §5.3 — живой маршрут `/lobbies/{id}/vote`: композиция двухфазного протокола.
+ * §5.3 — живой маршрут `/lobbies/{id}/vote`: состояние и переходы голосования.
  *
  * Здесь только состояние и переходы; какой экран показывать, решает `VoteStages`,
  * а этап для индикатора — `resolveStage` (оба читают одни и те же признаки, так
  * что индикатор и тело расходиться не могут).
  *
- *   этап 0 `peers`   все N слотов опубликовали открытый ключ (иначе соль
- *                    шифрования не определена, и конверт, сделанный под
- *                    неполный набор ключей, не расшифруется никогда);
- *   этап 1 `phase1`  запечатывание: целые ранги → доли по слотам → ECDH+AES-GCM;
- *   барьер           фаза 1 ушла, но `A_k` считать рано: состав слотов может ещё
- *                    измениться, и тогда мой набор конвертов окажется бесполезен;
- *   этап 2 `phase2`  инбокс расшифрован, сумма столбца опубликована.
+ *   этап 1 `phase1`     замаскировать оценки (попарные маски) и отправить строку;
+ *   этап 2 `submitted`  строка принята, ждём остальных и итога;
+ *   этап 3 `done`       сессия завершена, доступны результаты.
  *
- * Исходная оценка не покидает браузер ни в каком виде: наружу уходят только
- * шифротексты, а в фазе 2 — сумма столбца `A_k`, из которой оценку эксперта
- * выделить нельзя.
+ * Второй фазы нет: эксперт отправляет ровно одну замаскированную строку и может
+ * закрыть вкладку сразу. Исходная оценка не покидает браузер ни в каком виде —
+ * наружу уходит `y_i`, сумма которого по всем слотам равна сумме голосов.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -26,7 +22,6 @@ import { submitShares } from '../../api/voting';
 import { useElapsedSeconds } from '../../hooks/useElapsedSeconds';
 import { useEpochTrigger } from '../../hooks/useEpochTrigger';
 import { usePeers } from '../../hooks/usePeers';
-import { usePhaseTwo } from '../../hooks/usePhaseTwo';
 import { useWebSocket } from '../../hooks/useWebSocket';
 import { useAuthStore } from '../../store/auth';
 import { useExpertSession, type SealedVote } from '../../store/expertSession';
@@ -51,57 +46,45 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
 
   const [draft, setDraft] = useState<VoteDraft>(EMPTY_DRAFT);
   /**
-   * Черновик уже принят и лежит на диске — то есть ранжирование сделано, а
-   * отправить его пока нельзя: не у всех участников опубликованы ключи.
+   * Черновик уже принят и лежит на диске — то есть оценка сделана, а отправить её
+   * пока нельзя: не у всех участников опубликованы ключи.
    *
-   * Это и есть «не ждать, пока все зайдут»: выбор делается сразу, а криптография
-   * догоняет сама, когда состав закроется.
+   * Это и есть «не ждать, пока все зайдут»: выбор делается сразу, а маски
+   * досчитываются сами, когда состав закроется.
    */
   const [draftSaved, setDraftSaved] = useState(false);
   /** Диск ещё не спросили: без этого ответа ранний рендер показал бы пустую форму. */
   const [draftLoaded, setDraftLoaded] = useState(false);
   const [sealing, setSealing] = useState(false);
   const [phaseOneError, setPhaseOneError] = useState<string | null>(null);
-  /** null, пока сервер не подтвердил приём фазы 1. */
+  /** null, пока сервер не подтвердил приём строки. */
   const [uploadedAt, setUploadedAt] = useState<number | null>(null);
+  /** Сервер ответил «завершено» прямо на отправку — не ждём WS. */
+  const [completedLocally, setCompletedLocally] = useState(false);
   /** Строгая защита от двойного клика: состояние обновляется позже рендера. */
   const sending = useRef(false);
-  /** Проверка «долетела ли фаза 1» выполняется один раз за монтирование. */
+  /** Проверка «долетела ли строка» выполняется один раз за монтирование. */
   const probed = useRef(false);
+  /** Подъём запечатанной строки с диска — один раз за монтирование. */
+  const restored = useRef(false);
 
-  // WS несёт только сигналы: `peers_updated` → перечитать справочник ключей,
-  // `shares_locked` → перестать ждать и читать инбокс.
+  // WS несёт только сигналы: `peers_updated` → перечитать справочник ключей.
   useEpochTrigger(live.peersEpoch, peers.reload);
-
-  const phaseTwo = usePhaseTwo({
-    lobbyId,
-    sealed,
-    privateKey: peers.privateKey,
-    peers: peers.peers,
-    allPublicKeys: peers.allPublicKeys,
-    lockedByEvent: live.locked,
-  });
-  useEpochTrigger(live.lockedEpoch, phaseTwo.retry);
 
   const elapsedSeconds = useElapsedSeconds(uploadedAt);
 
   const submittedCount = live.submittedCount ?? lobby.submitted_count;
   const required = live.required ?? lobby.experts_required;
-  const finished = phaseTwo.status === 'published' || phaseTwo.conflict;
-  // Барьер засчитан и по счётчикам, и по самой фазе 2: она переходит в `working`
-  // лишь после того, как инбокс ответил `locked`, поэтому при молчащем WS барьер
-  // всё равно будет замечен.
-  const barrier =
-    live.locked ||
-    phaseTwo.status === 'working' ||
-    finished ||
-    submittedCount >= lobby.experts_required;
+  const completed =
+    live.completed ||
+    lobby.status === 'completed' ||
+    completedLocally ||
+    (required > 0 && submittedCount >= required);
 
   const stage = resolveStage({
     sealed: sealed !== null,
     uploaded: uploadedAt !== null,
-    barrier,
-    finished,
+    completed,
   });
 
   const handleDraft = useCallback((next: VoteDraft) => setDraft(next), []);
@@ -118,15 +101,15 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
     void useExpertSession.getState().rememberDraft(lobbyId, draft);
   }, [draftLoaded, draftSaved, draft, lobbyId]);
 
-  /** null, если ключи ещё не собраны: шифровать пока нечем. */
+  /** null, если ключи ещё не собраны: маски выводить пока не из чего. */
   async function sealNow(): Promise<SealedVote | null> {
     const { mySlot, privateKey, peers: roster, allPublicKeys, ready } = peers;
     if (!ready || mySlot === null || privateKey === null) return null;
-    // Запечатывание идёт через `sealOnce` — единое на слот. Он же дожидается
-    // записи доли на диск **до** POST: сорванную отправку придётся повторить, а
-    // перезапечатывание дало бы другое разбиение секрета, и мой `A_k` сложился бы
-    // из долей разных разбиений. Заодно это исключает гонку с фоновым
-    // дозавершителем, который мог запечатать ту же лобби в другой вкладке.
+    // Сборка идёт через `sealOnce` — единое на слот. Он же дожидается записи строки
+    // на диск **до** POST: сорванную отправку придётся повторить, а пересборка
+    // дала бы другие маски, и сумма по слотам разошлась бы молча. Заодно это
+    // исключает гонку с фоновым дозавершителем, который мог собрать ту же лобби в
+    // другой вкладке.
     return useExpertSession.getState().sealOnce(lobbyId, async () => {
       const built = await sealVote({
         draft,
@@ -149,17 +132,17 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
       const remembered = useExpertSession.getState().peekSealed(lobbyId);
       const sealedVote = remembered === undefined ? await sealNow() : remembered;
       if (sealedVote === null) return;
-      await submitShares(lobbyId, phaseOneBody(sealedVote, withTies));
+      const response = await submitShares(lobbyId, phaseOneBody(sealedVote, withTies));
       setUploadedAt(Date.now());
+      if (response.status === 'completed') setCompletedLocally(true);
       // Оценка больше не «черновик», а принятая запись: удаляем, чтобы вернувшийся
       // по ссылке эксперт не увидел старую форму вместо непередаваемого статуса.
       await useExpertSession.getState().dropDraft(lobbyId);
       setDraftSaved(false);
     } catch (cause: unknown) {
-      // 409 — не поломка: сервер уже держит ровно эти конверты (сорванная
-      // отправка, возврат на страницу после ухода в лобби). Отправка идёт теми же
-      // байтами, поэтому набор на сервере от неё не меняется — фаза 1
-      // считается выполненной.
+      // 409 — не поломка: сервер уже держит ровно эту строку (сорванная отправка,
+      // возврат на страницу после ухода в лобби). Повтор идёт теми же байтами,
+      // поэтому набор на сервере от неё не меняется — отправка считается выполненной.
       if (cause instanceof ApiError && cause.status === 409) {
         setUploadedAt(Date.now());
         await useExpertSession.getState().dropDraft(lobbyId);
@@ -177,10 +160,10 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
    * Отправка оценки — два разных действия, в зависимости от того, закрылся ли
    * состав.
    *
-   * Ключи уже собраны — запечатываем и отправляем, как раньше. Ключей ещё нет —
-   * раньше здесь пришлось бы отказать и заставить человека ждать всех. Теперь
-   * черновик уходит на диск, а криптография догоняет сама: запечатывание и POST
-   * выполняются, как только состав закроется, даже если человек уже ушёл.
+   * Ключи уже собраны — маскируем и отправляем, как раньше. Ключей ещё нет —
+   * ранее здесь пришлось бы отказать и заставить человека ждать всех. Теперь
+   * черновик уходит на диск, а маскирование и POST выполняются, как только состав
+   * закроется, даже если человек уже ушёл.
    */
   async function handleVote(): Promise<void> {
     if (peers.ready) {
@@ -200,7 +183,7 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
    * и участие человека в отправке больше не требуется.
    *
    * `draft` — в зависимостях намеренно: без него эффект сработал бы до того, как
-   * восстановленный с диска черновик попадёт в состояние, и запечатал бы пустой
+   * восстановленный с диска черновик попадёт в состояние, и замаскировал бы пустой
    * вектор.
    */
   useEffect(() => {
@@ -232,30 +215,26 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
   }, [lobbyId]);
 
   /**
- * * Возврат на страницу голосования после отправки фазы 1.
+   * Возврат на страницу голосования после отправки.
    *
-   * Запечатанная доля теперь переживает закрытие вкладки (лежит в IndexedDB), но
-   * в состояние компонента её надо поднять заново — иначе фаза 2 не запустится и
-   * лобби останется незавершённым при полном «3 / 3». Восстановление выполняется
-   * один раз за монтирование, от этого и отсекает флаг.
+   * Замаскированная строка переживает закрытие вкладки (лежит в IndexedDB), но в
+   * состояние компонента её надо поднять заново — иначе непонятно, отправлять ли
+   * её ещё раз. Факт приёма сервером восстанавливается идемпотентной отправкой
+   * тех же байтов: 200 — «не долетело», 409 — «уже принято».
    */
-  const restored = useRef(false);
   useEffect(() => {
     if (restored.current) return;
     restored.current = true;
     void useExpertSession.getState().restoreSealed(lobbyId).then((stored) => {
       if (stored === undefined) return;
-      // Факт приёма сервером восстанавливается идемпотентной отправкой тех же
-      // байтов: 200 — «не долетело», 409 — «уже принято».
       if (uploadedAt === null) void submitPhaseOne();
     });
   }, [lobbyId]);
 
   /**
-   * Возврат на страницу голосования после отправки фазы 1: запечатанный голос
-   * живёт в памяти вкладки, а факт приёма сервером — нет. Он и устанавливается
-   * одной идемпотентной отправкой тех же байтов: 200 значит «не долетело»,
-   * 409 — «уже принято». Без этой проверки показывать барьер было бы не на чем.
+   * Возврат на страницу голосования при живой памяти вкладки: строка в состоянии,
+   * а факт приёма сервером — нет. Он и устанавливается одной идемпотентной
+   * отправкой тех же байтов. Без этой проверки показывать барьер было бы не на чем.
    */
   useEffect(() => {
     if (sealed === null || uploadedAt !== null || probed.current) return;
@@ -279,13 +258,12 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
         lobby={lobby}
         peers={peers}
         live={live}
-        phaseTwo={phaseTwo}
         sealed={sealed}
         draft={draft}
         draftSaved={draftSaved}
         draftLoaded={draftLoaded}
         uploaded={uploadedAt !== null}
-        barrier={barrier}
+        completed={completed}
         submittedCount={submittedCount}
         required={required}
         elapsedSeconds={elapsedSeconds}
@@ -293,7 +271,6 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
         phaseOneError={phaseOneError}
         onDraft={handleDraft}
         onSubmit={() => void handleVote()}
-        onRetryPhaseTwo={phaseTwo.retry}
         onForget={forgetSlot}
       />
 

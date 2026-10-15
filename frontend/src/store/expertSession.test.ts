@@ -18,11 +18,9 @@ import { setSessionUserId, useExpertSession, type SealedVote } from './expertSes
 function fakeVote(tag: number): SealedVote {
   return {
     mySlot: 0,
-    keptValues: [tag],
-    keptT: null,
+    maskedValues: [tag],
+    maskedTie: null,
     alternatives: 1,
-    blobs: [],
-    tBlobs: [],
   };
 }
 
@@ -44,7 +42,7 @@ describe('sealOnce — единое запечатывание на слот', (
     ]);
     expect(factory).toHaveBeenCalledTimes(1);
     expect(first).toBe(second);
-    expect(first.keptValues).toEqual([7]);
+    expect(first.maskedValues).toEqual([7]);
   });
 
   it('повторный вызов после успеха не запускает завод снова', async () => {
@@ -60,8 +58,8 @@ describe('sealOnce — единое запечатывание на слот', (
     const store = useExpertSession.getState();
     const a = await store.sealOnce(10, async () => fakeVote(1));
     const b = await store.sealOnce(11, async () => fakeVote(2));
-    expect(a.keptValues).toEqual([1]);
-    expect(b.keptValues).toEqual([2]);
+    expect(a.maskedValues).toEqual([1]);
+    expect(b.maskedValues).toEqual([2]);
   });
 
   it('после сброса памяти запечатывание выполняется заново', async () => {
@@ -69,6 +67,6 @@ describe('sealOnce — единое запечатывание на слот', (
     await store.sealOnce(5, async () => fakeVote(1));
     store.clearAll();
     const again = await store.sealOnce(5, async () => fakeVote(9));
-    expect(again.keptValues).toEqual([9]);
+    expect(again.maskedValues).toEqual([9]);
   });
 });

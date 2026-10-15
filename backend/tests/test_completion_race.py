@@ -1,15 +1,14 @@
-"""The completion race between simultaneous `A_k` publications.
+"""The completion race between simultaneous masked submissions.
 
-Found by clicking through a real browser, not by a test: three experts publish their
-slot aggregate at almost the same moment (phase 2 starts off each expert's own poll),
-and each checked "has every slot published?" inside its own transaction — so each saw
-only the rows committed before it started. All three saw a partial set, so NOBODY
-computed the results: every ``A_k`` sat in ``slot_aggregates``, the lobby stayed
-``active`` forever, and ``GET /results`` answered 409 indefinitely.
+Found by clicking through a real browser, not by a test: three experts submit at
+almost the same moment, and each checked "has every slot submitted?" inside its own
+transaction — so each saw only the rows committed before it started. All three saw a
+partial set, so NOBODY computed the results: every masked row sat in ``masked_shares``,
+the lobby stayed ``active`` forever, and ``GET /results`` answered 409 indefinitely.
 
-The fix re-checks after the publishing transaction commits, under a row lock on the
-lobby. These tests pin both halves: the race reproduces, and a lobby whose last
-aggregate arrives late still finishes — while a genuinely incomplete set stays open.
+The fix re-checks after the submitting transaction commits, under a row lock on the
+lobby. These tests pin both halves: the race reproduces, and a lobby whose last row
+arrives late still finishes — while a genuinely incomplete set stays open.
 """
 
 from __future__ import annotations
@@ -35,37 +34,41 @@ VALUES = [
 ]
 
 
-async def _ready_to_publish(client: httpx.AsyncClient, unique: str) -> tuple[RelaySession, list[list[int]]]:
-    """A lobby with phase 1 complete, plus the ``A_k`` row each slot should publish.
+async def _ready_to_submit(
+    client: httpx.AsyncClient, unique: str
+) -> tuple[RelaySession, list[dict[str, object]]]:
+    """A lobby with the roster closed, plus the masked body each slot should submit.
 
-    Publishing is separated from computing on purpose: the helper decrypts every inbox
-    and builds the rows, but the HTTP calls are left to the caller so the test controls
+    Building the bodies is separated from sending them on purpose: the helper masks
+    every slot's vector, but the HTTP calls are left to the caller so the test controls
     their interleaving.
     """
     session = RelaySession(client, unique)
     await session.create()
     await session.publish_keys()
-    sealed = await session.submit_phase_one(VALUES)
-    aggregates, _ties = await session.aggregates_for(sealed)
-    return session, aggregates
+    bodies: list[dict[str, object]] = []
+    for expert, values in zip(session.ring, VALUES, strict=True):
+        body, _state = await session.masked_body(expert, values)
+        bodies.append(body)
+    return session, bodies
 
 
-async def test_simultaneous_publications_still_finish_the_lobby(
+async def test_simultaneous_submissions_still_finish_the_lobby(
     client: httpx.AsyncClient, unique: str
 ) -> None:
-    """All three `A_k` go out concurrently; the session must still close.
+    """All three rows go out concurrently; the session must still close.
 
     ``asyncio.gather`` reproduces the real interleaving: each request commits its own
-    aggregate, and without the post-commit re-check every one of them can finish having
-    seen only a partial set.
+    row, and without the post-commit re-check every one of them can finish having seen
+    only a partial set.
     """
-    session, aggregates = await _ready_to_publish(client, unique)
+    session, bodies = await _ready_to_submit(client, unique)
 
     responses = await asyncio.gather(
         *(
             client.post(
-                f"/lobbies/{session.lobby_id}/publish-aggregate",
-                json={"alt_aggregates": aggregates[expert.slot]},
+                f"/lobbies/{session.lobby_id}/submit-shares",
+                json=bodies[expert.slot],
                 headers=session.expert_headers[expert.slot],
             )
             for expert in session.ring
@@ -79,22 +82,22 @@ async def test_simultaneous_publications_still_finish_the_lobby(
         f"/lobbies/{session.lobby_id}/results", headers=session.owner_headers
     )
     assert results.status_code == 200, (
-        f"/results отвечает {results.status_code}, хотя все A_k опубликованы. "
-        "Это гонка завершения: каждая публикация видела неполный набор."
+        f"/results отвечает {results.status_code}, хотя все строки отправлены. "
+        "Это гонка завершения: каждая отправка видела неполный набор."
     )
     assert results.json()["participant_count"] == 3
 
 
-async def test_sequential_publications_still_finish_the_lobby(
+async def test_sequential_submissions_still_finish_the_lobby(
     client: httpx.AsyncClient, unique: str
 ) -> None:
     """The re-check is an addition, not a replacement: the plain order keeps working."""
-    session, aggregates = await _ready_to_publish(client, unique)
+    session, bodies = await _ready_to_submit(client, unique)
 
     for expert in session.ring:
         response = await client.post(
-            f"/lobbies/{session.lobby_id}/publish-aggregate",
-            json={"alt_aggregates": aggregates[expert.slot]},
+            f"/lobbies/{session.lobby_id}/submit-shares",
+            json=bodies[expert.slot],
             headers=session.expert_headers[expert.slot],
         )
         assert response.status_code == 200, response.text
@@ -114,12 +117,12 @@ async def test_an_incomplete_set_stays_open(
     partial set as complete would publish plausible-looking results for a group that
     never finished, which is exactly what the §4.4 invariants exist to prevent.
     """
-    session, aggregates = await _ready_to_publish(client, unique)
+    session, bodies = await _ready_to_submit(client, unique)
 
     for expert in session.ring[:2]:
         response = await client.post(
-            f"/lobbies/{session.lobby_id}/publish-aggregate",
-            json={"alt_aggregates": aggregates[expert.slot]},
+            f"/lobbies/{session.lobby_id}/submit-shares",
+            json=bodies[expert.slot],
             headers=session.expert_headers[expert.slot],
         )
         assert response.status_code == 200, response.text

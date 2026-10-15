@@ -1,155 +1,148 @@
-"""Storage side of phase 2: the per-slot aggregates and their completion test.
+"""Storage of the masked per-slot rows and their completion test.
 
 Kept apart from ``app.routers.shares`` (which owns the HTTP surface) and
 ``app.routers.results`` (which owns the frozen outcome) so both can share one
-definition of "has every slot published?" without either importing the other.
+definition of "has every slot submitted?" without either importing the other.
+
+A row here is ``y_i`` -- an expert's own vector with its pairwise masks added --
+plus the masked tie correction. The server stores it without knowing how much of
+it is the expert's and how much is mask, and a single row is meaningless on its
+own: only the sum over all slots is.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Final
 
 import asyncpg
 
 from app.services.smpc import (
     ShareValidationError,
     json_int_list,
-    sum_slot_aggregates,
-    sum_tie_aggregates,
+    sum_masked_ties,
+    sum_masked_values,
 )
 
-#: Published in slot order so the aggregation is deterministic. The row order
-#: cannot change any sum, but a stable read makes two reads byte-identical.
-_AGGREGATES_SQL = """
-SELECT slot_index, alt_aggregates, t_aggregate
-  FROM slot_aggregates
+#: Read in slot order so the aggregation is deterministic. The row order cannot
+#: change a sum, but a stable read makes two reads byte-identical.
+_ROWS_SQL = """
+SELECT slot_index, values, t_value
+  FROM masked_shares
  WHERE lobby_id = $1
  ORDER BY slot_index
 """
-_PUBLISHED_SLOTS_SQL = "SELECT slot_index FROM slot_aggregates WHERE lobby_id = $1"
-_INSERT_AGGREGATE_SQL = """
-INSERT INTO slot_aggregates (lobby_id, slot_index, alt_aggregates, t_aggregate)
+_SUBMITTED_SLOTS_SQL = "SELECT slot_index FROM masked_shares WHERE lobby_id = $1"
+_INSERT_SQL = """
+INSERT INTO masked_shares (lobby_id, slot_index, values, t_value)
 VALUES ($1, $2, $3::jsonb, $4)
 """
-_TIE_AGGREGATE_SQL = """
-SELECT COALESCE(SUM(t_aggregate), 0) FROM slot_aggregates WHERE lobby_id = $1
-"""
-_PUBLISHED_COUNT_SQL = "SELECT COUNT(*) FROM slot_aggregates WHERE lobby_id = $1"
+#: ``SUM`` over a ``bigint`` widens to ``numeric`` in PostgreSQL, so asyncpg would
+#: hand back a ``Decimal``. The explicit cast keeps the scalar a Python ``int`` and
+#: the type assertion below meaningful rather than an accidental rejection.
+_TIE_SQL = "SELECT COALESCE(SUM(t_value), 0)::bigint FROM masked_shares WHERE lobby_id = $1"
+_COUNT_SQL = "SELECT COUNT(*) FROM masked_shares WHERE lobby_id = $1"
 
 
 @dataclass(frozen=True, slots=True)
-class SlotAggregate:
-    """One slot's published plaintext sums: ``A_k[j]`` and its tie aggregate."""
+class MaskedShare:
+    """One slot's masked row: ``y_i`` and its masked tie correction."""
 
     slot_index: int
-    alt_aggregates: list[int]
-    t_aggregate: int | None
+    values: list[int]
+    t_value: int | None
 
 
-async def insert_slot_aggregate(
+async def insert_masked_share(
     conn: asyncpg.Connection,
     lobby_id: int,
     slot_index: int,
-    alt_aggregates: list[int],
-    t_aggregate: int | None,
+    values: list[int],
+    t_value: int | None,
 ) -> None:
-    """Persist ``A_k``. The UNIQUE(lobby_id, slot_index) key is the resubmit guard."""
-    await conn.execute(
-        _INSERT_AGGREGATE_SQL, lobby_id, slot_index, list(alt_aggregates), t_aggregate
-    )
+    """Persist ``y_i``. The UNIQUE(lobby_id, slot_index) key is the resubmit guard."""
+    await conn.execute(_INSERT_SQL, lobby_id, slot_index, list(values), t_value)
 
 
-async def load_slot_aggregates(
+async def load_masked_shares(
     conn: asyncpg.Connection, lobby_id: int, alternatives_count: int
-) -> list[SlotAggregate]:
-    """Every published ``A_k``, slot-ordered, with the JSONB re-validated."""
-    rows = await conn.fetch(_AGGREGATES_SQL, lobby_id)
-    aggregates: list[SlotAggregate] = []
+) -> list[MaskedShare]:
+    """Every masked row, slot-ordered, with the JSONB re-validated."""
+    rows = await conn.fetch(_ROWS_SQL, lobby_id)
+    shares: list[MaskedShare] = []
     for row in rows:
-        raw_tie: Final[object] = row["t_aggregate"]
+        raw_tie = row["t_value"]
         tie = None if raw_tie is None else int(raw_tie)
-        aggregates.append(
-            SlotAggregate(
+        shares.append(
+            MaskedShare(
                 slot_index=int(row["slot_index"]),
-                alt_aggregates=json_int_list(
-                    row["alt_aggregates"], alternatives_count, "alt_aggregates"
-                ),
-                t_aggregate=tie,
+                values=json_int_list(row["values"], alternatives_count, "values"),
+                t_value=tie,
             )
         )
-    return aggregates
+    return shares
 
 
-async def published_slot_indices(
+async def submitted_slot_indices(
     conn: asyncpg.Connection, lobby_id: int
 ) -> frozenset[int]:
-    rows = await conn.fetch(_PUBLISHED_SLOTS_SQL, lobby_id)
+    rows = await conn.fetch(_SUBMITTED_SLOTS_SQL, lobby_id)
     return frozenset(int(row["slot_index"]) for row in rows)
 
 
-def every_slot_published(published: frozenset[int], experts_count: int) -> bool:
-    """Completion test for phase 2: all N slots, no more and no fewer.
+def every_slot_submitted(submitted: frozenset[int], experts_count: int) -> bool:
+    """Completion test: all N slots, no more and no fewer.
 
-    Set equality rather than a count, for the same reason as the phase-1 barrier:
-    a stray row outside ``[0, N)`` must not be able to stand in for a missing slot.
+    Set equality rather than a count: a stray row outside ``[0, N)`` must not be
+    able to stand in for a missing slot.
     """
-    return published == frozenset(range(experts_count))
+    return submitted == frozenset(range(experts_count))
 
 
-async def published_count(conn: asyncpg.Connection, lobby_id: int) -> int:
-    value = await conn.fetchval(_PUBLISHED_COUNT_SQL, lobby_id)
+async def submitted_count(conn: asyncpg.Connection, lobby_id: int) -> int:
+    value = await conn.fetchval(_COUNT_SQL, lobby_id)
     return int(value or 0)
 
 
 async def stored_tie_correction_sum(conn: asyncpg.Connection, lobby_id: int) -> int:
-    """``sum(T_k)`` as stored.
+    """``sum(T_i)`` as stored.
 
     ``SUM`` already collapsed the column in SQL, so this only re-asserts the
     integer type: a hand-edited row must not be able to push a string or a float
     into the Kendall W denominator.
     """
-    raw = await conn.fetchval(_TIE_AGGREGATE_SQL, lobby_id)
+    raw = await conn.fetchval(_TIE_SQL, lobby_id)
     if raw is None:
         return 0
     if not isinstance(raw, int) or isinstance(raw, bool):
-        raise ShareValidationError("t_aggregate must be an integer")
+        raise ShareValidationError("t_value must be an integer")
     return raw
 
 
-def aggregate_totals(
-    aggregates: list[SlotAggregate], alternatives_count: int
-) -> list[int]:
-    """``totals[j] = sum_k A_k[j]`` -- the public totals the ranking is built on.
+def masked_totals(shares: list[MaskedShare], alternatives_count: int) -> list[int]:
+    """``totals[j] = sum_i y_i[j] = sum_i v_i[j]`` -- the public totals.
 
-    SECURITY (the confidentiality claim of the whole design): every term of this
-    sum was decrypted by, and only by, the slot that produced it. The server owns
-    no private key, so it can add these numbers up without ever being able to
-    split them back into any expert's value ``v_{i,j}`` -- and therefore cannot
-    reconstruct an individual submission even in principle.
+    SECURITY (the confidentiality claim of the whole design): the masks in every
+    row were derived from ECDH secrets the server cannot compute, so it can add
+    these numbers up without ever being able to split them back into any expert's
+    value ``v_{i,j}`` -- and therefore cannot reconstruct an individual
+    submission even in principle.
     """
-    return sum_slot_aggregates(
-        (aggregate.alt_aggregates for aggregate in aggregates), alternatives_count
-    )
+    return sum_masked_values((share.values for share in shares), alternatives_count)
 
 
-def aggregate_tie_correction(
-    aggregates: list[SlotAggregate], *, needs_ties: bool
-) -> int:
-    """``sum(T_k)``, the tie-correction input of Kendall W."""
-    return sum_tie_aggregates(
-        (aggregate.t_aggregate for aggregate in aggregates), needs_ties=needs_ties
-    )
+def masked_tie_correction(shares: list[MaskedShare], *, needs_ties: bool) -> int:
+    """``sum(T_i)``, the tie-correction input of Kendall W."""
+    return sum_masked_ties((share.t_value for share in shares), needs_ties=needs_ties)
 
 
 __all__ = [
-    "SlotAggregate",
-    "aggregate_tie_correction",
-    "aggregate_totals",
-    "every_slot_published",
-    "insert_slot_aggregate",
-    "load_slot_aggregates",
-    "published_count",
-    "published_slot_indices",
+    "MaskedShare",
+    "every_slot_submitted",
+    "insert_masked_share",
+    "load_masked_shares",
+    "masked_tie_correction",
+    "masked_totals",
     "stored_tie_correction_sum",
+    "submitted_count",
+    "submitted_slot_indices",
 ]

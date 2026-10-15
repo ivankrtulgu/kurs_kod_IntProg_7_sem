@@ -185,32 +185,23 @@ export interface InviteRequest {
   slots?: number;
 }
 
-// ── Voting: зашифрованный релей долей (§5.3) ─────────────────────────────────
+// ── Voting: релей замаскированных строк (§5.3) ──────────────────────────────
 //
-// Инвариант: по проводу идут ТОЛЬКО шифротексты и итоговые суммы столбца.
-// Ни типа оценки, ни ранга, ни отдельной доли в этих формах нет и быть не может —
-// поэтому здесь нет ни одного поля, которое можно было бы прочитать как оценку.
-
-/** Одна зашифрованная доля, адресованная конкретному слоту. `alt_index = null` — доля T_k. */
-export interface ShareBlob {
-  alt_index: number | null;
-  recipient_slot: number;
-  ciphertext: string;
-}
-
-/** Зашифрованная доля поправки на неразличимые альтернативы. */
-export interface TieShareBlob {
-  recipient_slot: number;
-  ciphertext: string;
-}
+// Инвариант: по проводу идёт ровно ОДНА строка на эксперта — его оценки, к
+// которым прибавлены попарные аддитивные маски. Ни сервер, ни другой эксперт не
+// могут снять эти маски: они выводятся из ECDH-секретов пары. Исходных оценок в
+// этих формах нет — сервер получает только `y_i`, сумму которого над всеми слотами
+// маски не меняют.
 
 /**
- * Фаза 1. Ровно `M·(N−1)` элементов в `shares` и `N−1` в `t_shares`: доли,
- * адресованные собственному слоту, в браузере остаются — сервер их не видит.
+ * Тело `POST /lobbies/{id}/submit-shares`. Отправляется ровно один раз за сессию:
+ * и инбокса, и второй фазы больше нет, поэтому повтор даёт 409.
  */
 export interface SubmitSharesRequest {
-  shares: ShareBlob[];
-  t_shares?: TieShareBlob[] | null;
+  /** `y_i[j]` по индексу альтернативы: оценки плюс маски. */
+  values: number[];
+  /** Замаскированная `T_k`; обязательна только для `ranking_with_ties`, иначе null. */
+  t_value?: number | null;
 }
 
 export interface SubmitSharesResponse {
@@ -218,7 +209,7 @@ export interface SubmitSharesResponse {
   submitted_count: number;
   required: number;
   status: LobbyStatus;
-  /** Барьер достигнут: все N экспертов закончили фазу 1, доли заморожены. */
+  /** Все N слотов прислали строку: сервер считает итог, сессия закрывается. */
   shares_locked: boolean;
 }
 
@@ -230,55 +221,18 @@ export interface PeerSlotInfo {
   public_key: string | null;
 }
 
-/** `GET /lobbies/{id}/crypto/peers` — публичный справочник, нужный до начала фазы 1. */
+/**
+ * `GET /lobbies/{id}/crypto/peers` — публичный справочник, из которого выводятся
+ * попарные маски, поэтому набор ключей обязан быть окончательным до отправки.
+ */
 export interface PeerList {
   experts_required: number;
   my_slot: number;
   slots: PeerSlotInfo[];
-}
-
-/** Зашифрованная доля, ждущая в инбоксете слота `sender_slot`. */
-export interface InboxShare {
-  sender_slot: number;
-  alt_index: number;
-  ciphertext: string;
-}
-
-export interface InboxTieShare {
-  sender_slot: number;
-  ciphertext: string;
-}
-
-/** Сколько конвертов должно оказаться в инбоксе, когда барьер достигнут. */
-export interface InboxExpectation {
-  shares: number;
-  t_shares: number;
-}
-
-/**
- * `GET /lobbies/{id}/shares/inbox` — только то, что адресовано слоту вызывающего.
- * `locked` — признак барьера; он же служит опросным источником, если WS молчит.
- */
-export interface ShareInbox {
-  locked: boolean;
-  expected: InboxExpectation;
-  shares: InboxShare[];
-  t_shares: InboxTieShare[];
-}
-
-/** Фаза 2: `A_k` — суммы столбца собственного слота, публикуемые открытым текстом. */
-export interface PublishAggregateRequest {
-  alt_aggregates: number[];
-  t_aggregate: number | null;
-}
-
-export interface PublishAggregateResponse {
-  published: boolean;
-  slot_index: number;
-  published_count: number;
-  required: number;
-  status: LobbyStatus;
-  completed: boolean;
+  /** Все N слотов опубликовали ключ: можно маскировать и отправлять. */
+  roster_closed: boolean;
+  /** Сколько слотов уже опубликовали ключ — для «ждём ещё k». */
+  roster_ready_count: number;
 }
 
 // ── Results (§5.4) ───────────────────────────────────────────────────────────
@@ -338,21 +292,13 @@ export interface VotesUpdatedEvent {
 /**
  * Состав участников изменился: кто-то опубликовал публичный ключ.
  * Событие — только сигнал «перечитай `GET /crypto/peers`»: самих ключей по WS
- * не передаётся, поэтому клиент никогда не строит соль шифрования из WS-кадра.
+ * не передаётся, поэтому клиент никогда не строит контекст масок из WS-кадра.
  */
 export interface PeersUpdatedEvent {
   type: 'peers_updated';
   joined_count: number;
   published_count: number;
   required: number;
-}
-
-/** Барьер достигнут: все доли заморожены, можно читать инбокс и публиковать A_k. */
-export interface SharesLockedEvent {
-  type: 'shares_locked';
-  submitted_count: number;
-  required: number;
-  status: LobbyStatus;
 }
 
 export interface WsErrorEvent {
@@ -364,7 +310,6 @@ export type WsEvent =
   | LobbyStateEvent
   | VotesUpdatedEvent
   | PeersUpdatedEvent
-  | SharesLockedEvent
   | WsErrorEvent;
 
 export interface LobbyProgress {

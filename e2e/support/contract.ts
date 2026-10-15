@@ -40,6 +40,7 @@ export interface LobbySummaryView {
   readonly id: number;
   readonly owner_id: number;
   readonly title: string;
+  readonly description: string | null;
   readonly voting_type: string;
   readonly status: string;
   readonly experts_required: number;
@@ -52,10 +53,13 @@ export interface LobbySummaryView {
   readonly has_voted: boolean;
   /** Слот вызывающего в этом лобби; `null`, если его нет среди приглашённых. */
   readonly my_slot: number | null;
+  /** Одноразовый токен, если лобби пригласило вызывающего и он ещё не вошёл. */
+  readonly invite_token: string | null;
+  /** `true`, если приглашение вызывающего уже принято. */
+  readonly joined: boolean;
 }
 
 export interface LobbyDetailView extends LobbySummaryView {
-  readonly description: string | null;
   readonly alternatives: readonly string[];
   readonly score_min: number | null;
   readonly score_max: number | null;
@@ -108,7 +112,19 @@ export interface VotesUpdatedEventView {
   readonly completed: boolean;
 }
 
-export type WsFrameView = LobbyStateEventView | VotesUpdatedEventView | { readonly type: 'error'; readonly message: string };
+/** Одноразовый кадр: все слоты прислали строку, сервер финализирует сессию. */
+export interface SharesLockedEventView {
+  readonly type: 'shares_locked';
+  readonly lobby_id: number;
+  readonly experts_required: number;
+  readonly submitted_count: number;
+}
+
+export type WsFrameView =
+  | LobbyStateEventView
+  | VotesUpdatedEventView
+  | SharesLockedEventView
+  | { readonly type: 'error'; readonly message: string };
 
 // ── Эталонные наборы ключей (docs/architecture.md §5) ──────────────────────────
 
@@ -132,6 +148,7 @@ export const LOBBY_SUMMARY_KEYS = [
   'id',
   'owner_id',
   'title',
+  'description',
   'voting_type',
   'status',
   'experts_required',
@@ -143,11 +160,12 @@ export const LOBBY_SUMMARY_KEYS = [
   'is_owner',
   'has_voted',
   'my_slot',
+  'invite_token',
+  'joined',
 ] as const;
 
 export const LOBBY_DETAIL_KEYS = [
   ...LOBBY_SUMMARY_KEYS,
-  'description',
   'alternatives',
   'score_min',
   'score_max',
@@ -188,6 +206,13 @@ export const VOTES_UPDATED_KEYS = [
   'required',
   'status',
   'completed',
+] as const;
+
+export const SHARES_LOCKED_KEYS = [
+  'type',
+  'lobby_id',
+  'experts_required',
+  'submitted_count',
 ] as const;
 
 export const WS_ERROR_KEYS = ['type', 'message'] as const;

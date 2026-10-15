@@ -48,11 +48,11 @@ SELECT l.id, l.owner_id, l.title, l.description, l.voting_type, l.status, l.expe
        l.alternatives, l.created_at, l.completed_at,
        (SELECT COUNT(*) FROM lobby_participants p
          WHERE p.lobby_id = l.id AND p.token_used) AS joined_count,
-       (SELECT COUNT(DISTINCT s.sender_slot) FROM share_blobs s
+       (SELECT COUNT(DISTINCT s.slot_index) FROM masked_shares s
          WHERE s.lobby_id = l.id) AS submitted_count,
-       EXISTS (SELECT 1 FROM share_blobs s
+       EXISTS (SELECT 1 FROM masked_shares s
                  JOIN lobby_participants sp
-                   ON sp.lobby_id = s.lobby_id AND sp.slot_index = s.sender_slot
+                   ON sp.lobby_id = s.lobby_id AND sp.slot_index = s.slot_index
                 WHERE s.lobby_id = l.id AND sp.user_id = $1) AS has_voted,
        -- Слот вызывающего в ЭТОМ лобби: `null`, если его нет в списке приглашённых.
        -- Поле добавлено вместе с правом владельца участвовать: раньше страница
@@ -484,8 +484,10 @@ async def accept_invitation(
     """Принять приглашение, адресованное текущему аккаунту.
 
     Токен вызывающему не нужен и не передаётся: сервер находит строку приглашения
-    сам. Одноразовость сохраняется — строка помечается `token_used`, и повторный
-    вызов отдаёт `409`.
+    сам. Одноразовость сохраняется — строка помечается `token_used`. Повторный
+    вызов (или вызов после входа по ссылке-токену через `POST /join`) непринятой
+    строки уже не находит и отдаёт `404`: приглашение принято, принимать больше
+    нечего.
     """
     participant = await _require_pending_invite(lobby_id, user.id)
     async with get_pool().acquire() as conn, conn.transaction():
@@ -558,8 +560,7 @@ async def delete_lobby(
     # уже несуществующего голосования.
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("DELETE FROM lobby_results WHERE lobby_id = $1", lobby_id)
-        await conn.execute("DELETE FROM slot_aggregates WHERE lobby_id = $1", lobby_id)
-        await conn.execute("DELETE FROM share_blobs WHERE lobby_id = $1", lobby_id)
+        await conn.execute("DELETE FROM masked_shares WHERE lobby_id = $1", lobby_id)
         await conn.execute("DELETE FROM lobby_participants WHERE lobby_id = $1", lobby_id)
         await conn.execute("DELETE FROM audit_log WHERE lobby_id = $1", lobby_id)
         await conn.execute("DELETE FROM lobbies WHERE id = $1", lobby_id)

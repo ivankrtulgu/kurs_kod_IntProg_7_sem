@@ -1,8 +1,9 @@
-"""Pydantic v2 schemas for the encrypted share relay.
+"""Pydantic v2 schemas for the masked secure-aggregation relay.
 
-Nothing here describes an assessment. A request may only carry ciphertext blobs
-(base64 of ``iv(12) || ciphertext+tag``) or the plaintext *sums* a slot computes
-after decrypting its own inbox -- never a rank, a score or a vote.
+Nothing here describes an assessment. A request carries only a masked vector --
+the expert's own values with pairwise masks added -- and a masked tie
+correction. The server cannot unmask either: the masks come from ECDH secrets it
+has no key for.
 """
 
 from __future__ import annotations
@@ -10,73 +11,33 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.models.lobbies import LobbyStatus
+from app.services.smpc import MAX_MASKED_ABS
 
-#: Wire-size ceiling for one base64 blob. The true bound lives in
-#: ``app.services.smpc.MAX_CIPHERTEXT_BASE64``; this is only the first line of
-#: defence, so a malformed oversized body is refused while it is being parsed and
-#: never reaches the service layer. At N = 20, M = 20 a full submission is
-#: 380 blobs, i.e. about 0.5 MB, so the whole request stays well under 1 MB.
-Ciphertext = Annotated[str, Field(min_length=1, max_length=1024)]
-
-
-class ShareBlob(BaseModel):
-    """One encrypted additive share, addressed to a single recipient slot.
-
-    ``alt_index`` is required and non-null here rather than optional-and-checked-
-    later: Pydantic rejecting it produces one precise 400 from the shared
-    validation handler, instead of a second copy of the same rule in the router.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    alt_index: StrictInt
-    recipient_slot: StrictInt
-    ciphertext: Ciphertext
-
-
-class TieShareBlob(BaseModel):
-    """One encrypted share of the tie correction T_k.
-
-    The tie correction belongs to no alternative, so ``alt_index`` is accepted only
-    as an explicit ``null`` -- which is how a client that fills every blob from one
-    template will encode "no alternative" -- and any real value is refused as a
-    shape violation rather than silently stored as NULL. ``extra="forbid"`` then
-    closes the same hole for any *other* unexpected field: a blob this server does
-    not understand is a blob it would store without validating.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    recipient_slot: StrictInt
-    ciphertext: Ciphertext
-    alt_index: StrictInt | None = None
-
-    @field_validator("alt_index")
-    @classmethod
-    def _must_be_null(cls, value: int | None) -> None:
-        if value is not None:
-            raise ValueError("t_shares[].alt_index must be null: a tie is not an alternative")
-        return None
+#: One masked cell. The true bound lives in ``app.services.smpc.MAX_MASKED_ABS``;
+#: restating it here is the first line of defence, so a malformed body is refused
+#: while it is parsed instead of reaching the service layer.
+MaskedValue = Annotated[StrictInt, Field(ge=-MAX_MASKED_ABS, le=MAX_MASKED_ABS)]
 
 
 class SubmitSharesRequest(BaseModel):
-    """Phase 1: every share of one expert, already sealed for its recipient.
+    """One expert's masked row: the whole submission, in a single request.
 
-    The caller's own slot is absent by construction: the browser keeps
-    ``s_{i,i}`` locally, so the server is never even a holder of it.
+    ``values`` is ``y_i[j]`` for every alternative, already masked. ``t_value`` is
+    the masked tie correction and is present only for ``ranking_with_ties``; the
+    route answers 422 when its presence does not match the voting type.
     """
 
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid")
 
-    shares: list[ShareBlob] = Field(min_length=0, max_length=9900)
-    t_shares: list[TieShareBlob] | None = None
+    values: list[MaskedValue] = Field(min_length=1, max_length=100)
+    t_value: MaskedValue | None = None
 
 
 class SubmitSharesResponse(BaseModel):
-    """Progress only -- phase 1 never echoes anything back."""
+    """Progress only -- a submission never echoes anything back."""
 
     submitted: bool
     submitted_count: int
@@ -110,16 +71,16 @@ class PublishPeerKeyRequest(BaseModel):
 
 
 class PeerList(BaseModel):
-    """The public key directory every expert needs before phase 1 can start.
+    """The public key directory every expert needs before submitting.
 
     ``roster_closed`` and ``roster_ready_count`` are ADDITIVE: the three original
     fields keep their names and types, so a client written against the old
-    response keeps working unchanged. They exist because the KDF salt is derived
-    from this very set of keys -- an expert that starts sealing shares while the
-    set is still growing freezes a salt its peers will never use, and the failure
-    surfaces as unopenable ciphertext rather than as an error. The server refuses
-    phase 1 until ``roster_closed`` is true; the flag is what lets a browser show
-    "waiting for peers" instead of guessing.
+    response keeps working unchanged. They exist because the pairwise masks are
+    derived from this very set of keys -- an expert that masked its row while the
+    set was still growing would derive masks its peers do not share, and the sums
+    would not cancel. The server refuses a submission until ``roster_closed`` is
+    true; the flag is what lets a browser show "waiting for peers" instead of
+    guessing.
     """
 
     experts_required: int
@@ -129,62 +90,12 @@ class PeerList(BaseModel):
     roster_ready_count: int
 
 
-class InboxShare(BaseModel):
-    sender_slot: int
-    alt_index: int
-    ciphertext: str
-
-
-class InboxTieShare(BaseModel):
-    sender_slot: int
-    ciphertext: str
-
-
-class InboxExpectation(BaseModel):
-    """How many blobs the caller should be holding once the barrier is reached."""
-
-    shares: int
-    t_shares: int
-
-
-class ShareInbox(BaseModel):
-    """Everything addressed to the caller's own slot, plus the barrier flag."""
-
-    locked: bool
-    expected: InboxExpectation
-    shares: list[InboxShare]
-    t_shares: list[InboxTieShare]
-
-
-class PublishAggregateRequest(BaseModel):
-    """Phase 2: slot k's plaintext sums, published once the barrier is reached."""
-
-    model_config = ConfigDict(allow_inf_nan=False)
-
-    alt_aggregates: list[StrictInt] = Field(min_length=0, max_length=100)
-    t_aggregate: StrictInt | None = None
-
-
-class PublishAggregateResponse(BaseModel):
-    """Progress only. A_k is never echoed back."""
-
-    published: bool
-    slot_index: int
-    published_count: int
-    required: int
-    status: LobbyStatus
-    completed: bool
-
-
 class AuditRecord(BaseModel):
     """One audit-log row for ``GET /lobbies/{id}/audit``.
 
-    ``action`` is a plain string rather than a closed ``Literal``. The two-phase
-    protocol has actions (``publish_aggregate``) that the pre-SMPC schema cannot
-    name, and this response model lives in a file outside the SMPC change-set --
-    so widening it here is what keeps ``/audit`` from returning a 500 the moment
-    a slot completes phase 2. A closed union would also make any future protocol
-    step a breaking response change, which is the wrong coupling for a log.
+    ``action`` is a plain string rather than a closed ``Literal``. Widening a
+    closed union for a protocol change would make any future step a breaking
+    response change, which is the wrong coupling for a log.
     """
 
     action: str
@@ -194,18 +105,10 @@ class AuditRecord(BaseModel):
 
 __all__ = [
     "AuditRecord",
-    "Ciphertext",
-    "InboxExpectation",
-    "InboxShare",
-    "InboxTieShare",
+    "MaskedValue",
     "PeerList",
     "PeerSlot",
-    "PublishAggregateRequest",
-    "PublishAggregateResponse",
     "PublishPeerKeyRequest",
-    "ShareBlob",
-    "ShareInbox",
     "SubmitSharesRequest",
     "SubmitSharesResponse",
-    "TieShareBlob",
 ]

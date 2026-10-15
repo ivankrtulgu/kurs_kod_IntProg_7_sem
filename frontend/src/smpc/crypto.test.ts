@@ -18,9 +18,11 @@ import {
   decodeShare,
   decryptShare,
   deriveContextSalt,
+  derivePairMask,
   encodeShare,
   encryptShare,
   generateExpertKeyPair,
+  MASK_MODULUS,
   PUBLIC_KEY_WIRE_FORMAT,
 } from './crypto';
 import { SmpcError } from './splitSecret';
@@ -73,8 +75,9 @@ const BLOB_LENGTH = 1 + 12 + 8 + 16;
  * Запечатать долю под указанным контекстом лобби.
  *
  * `senderSlot` по умолчанию — реальный слот отправителя, `recipientSlot` — слот
- * адресата: ровно то, что делает `buildEncryptedShares` в приложении. Переопределение
- * любого из них нужно ровно для негативных проверок.
+ * адресата. Так устроен устаревший конверт `AES-256-GCM` (`encryptShare`); активный
+ * протокол масок вместо него использует `derivePairMask`. Переопределение любого из
+ * слотов нужно ровно для негативных проверок.
  */
 async function seal(
   sender: TestExpert,
@@ -583,5 +586,95 @@ describe('некорректный ввод шифротекста и ключе
     await expect(seal(sender, recipient, vote, 1, { recipientSlot: -1 })).rejects.toThrow(SmpcError);
     await expect(seal(sender, recipient, vote, 1, { altIndex: 1.5 })).rejects.toThrow(SmpcError);
     await expect(seal(sender, recipient, vote, 0.5)).rejects.toThrow(SmpcError);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Попарная аддитивная маска
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('derivePairMask — симметричная маска пары', () => {
+  it('обе стороны пары выводят одно и то же число при упорядоченных слотах', async () => {
+    const ring = await generateExpertRing(3);
+    const vote = await testSession(ring);
+    const first = expertAt(ring, 0);
+    const second = expertAt(ring, 2);
+    // Контекст пары всегда подаётся как min/max, поэтому обе стороны считают одни
+    // и те же байты HKDF; сравнение слотов решает только знак, а не саму маску.
+    const context = testShareContext(vote, {
+      senderSlot: Math.min(first.slotIndex, second.slotIndex),
+      recipientSlot: Math.max(first.slotIndex, second.slotIndex),
+      altIndex: 1,
+      kind: 'value',
+    });
+    const fromFirst = await derivePairMask({
+      myPrivateKey: first.privateKey,
+      peerPublicKey: second.publicKey,
+      context,
+    });
+    const fromSecond = await derivePairMask({
+      myPrivateKey: second.privateKey,
+      peerPublicKey: first.publicKey,
+      context,
+    });
+    expect(fromSecond).toBe(fromFirst);
+    expect(fromFirst).toBeGreaterThanOrEqual(0);
+    expect(fromFirst).toBeLessThan(MASK_MODULUS);
+  });
+
+  it('маска детерминирована: повтор даёт то же число', async () => {
+    const ring = await generateExpertRing(2);
+    const vote = await testSession(ring);
+    const first = expertAt(ring, 0);
+    const second = expertAt(ring, 1);
+    const context = testShareContext(vote, { senderSlot: 0, recipientSlot: 1, altIndex: 0 });
+    const once = await derivePairMask({
+      myPrivateKey: first.privateKey,
+      peerPublicKey: second.publicKey,
+      context,
+    });
+    const twice = await derivePairMask({
+      myPrivateKey: first.privateKey,
+      peerPublicKey: second.publicKey,
+      context,
+    });
+    expect(twice).toBe(once);
+  });
+
+  it('маска меняется при смене индекса альтернативы или вида данных', async () => {
+    const ring = await generateExpertRing(2);
+    const vote = await testSession(ring);
+    const first = expertAt(ring, 0);
+    const second = expertAt(ring, 1);
+    const at = (altIndex: number, kind: ShareKind): Promise<number> =>
+      derivePairMask({
+        myPrivateKey: first.privateKey,
+        peerPublicKey: second.publicKey,
+        context: testShareContext(vote, { senderSlot: 0, recipientSlot: 1, altIndex, kind }),
+      });
+    const alt0 = await at(0, 'value');
+    const alt1 = await at(1, 'value');
+    const tie = await at(0, 'tie');
+    expect(alt1).not.toBe(alt0);
+    expect(tie).not.toBe(alt0);
+  });
+
+  it('маска меняется при смене лобби, раскладки или состава', async () => {
+    const ring = await generateExpertRing(2);
+    const first = expertAt(ring, 0);
+    const second = expertAt(ring, 1);
+    const maskIn = (session: SessionKeys): Promise<number> =>
+      derivePairMask({
+        myPrivateKey: first.privateKey,
+        peerPublicKey: second.publicKey,
+        context: testShareContext(session, { senderSlot: 0, recipientSlot: 1, altIndex: 0 }),
+      });
+    const base = await maskIn(await testSession(ring));
+    const otherLobby = await maskIn(await testSession(ring, { lobbyId: TEST_LOBBY_ID + 1 }));
+    const otherLayout = await maskIn(
+      await testSession(ring, { alternatives: [...TEST_ALTERNATIVES, 'D'] }),
+    );
+    expect(otherLobby).not.toBe(base);
+    expect(otherLayout).not.toBe(base);
   });
 });

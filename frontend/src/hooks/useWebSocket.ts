@@ -19,14 +19,10 @@ export interface WebSocketState {
   attempts: number;
   /**
    * Растёт на каждом `peers_updated`. Сам состав участников по WS не едет —
-   * только сигнал перечитать `GET /crypto/peers`: так соль шифрования никогда
+   * только сигнал перечитать `GET /crypto/peers`: так контекст масок никогда
    * не собирается из данных канала, а из единственного источника истины.
    */
   peersEpoch: number;
-  /** Барьер достигнут (по событию `shares_locked`). */
-  locked: boolean;
-  /** Растёт на каждом `shares_locked` — сигнал перестать ждать и читать инбокс. */
-  lockedEpoch: number;
 }
 
 export interface UseWebSocket extends WebSocketState {
@@ -92,15 +88,6 @@ export function parseWsEvent(raw: unknown): WsEvent | null {
     };
   }
 
-  if (type === 'shares_locked') {
-    return {
-      type: 'shares_locked',
-      submitted_count: asNumber(raw['submitted_count'], 0),
-      required: asNumber(raw['required'], 0),
-      status: asStatus(raw['status'], 'active'),
-    };
-  }
-
   return null;
 }
 
@@ -119,8 +106,6 @@ export function useWebSocket(lobbyId: number | null, token: string | null): UseW
   const [completed, setCompleted] = useState(false);
   const [manualNonce, setManualNonce] = useState(0);
   const [peersEpoch, setPeersEpoch] = useState(0);
-  const [locked, setLocked] = useState(false);
-  const [lockedEpoch, setLockedEpoch] = useState(0);
 
   const socketRef = useRef<WebSocket | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -139,8 +124,6 @@ export function useWebSocket(lobbyId: number | null, token: string | null): UseW
       setConnected(false);
       setError(null);
       setPeersEpoch(0);
-      setLocked(false);
-      setLockedEpoch(0);
       return undefined;
     }
 
@@ -188,18 +171,6 @@ export function useWebSocket(lobbyId: number | null, token: string | null): UseW
       if (event.type === 'peers_updated') {
         setError(null);
         setPeersEpoch((value) => value + 1);
-        return;
-      }
-      if (event.type === 'shares_locked') {
-        setError(null);
-        setLocked(true);
-        setLockedEpoch((value) => value + 1);
-        setProgress((previous) => ({
-          status: event.status,
-          joined_count: previous?.joined_count ?? 0,
-          submitted_count: event.submitted_count,
-          experts_required: event.required,
-        }));
         return;
       }
       setError(event.message);
@@ -279,8 +250,6 @@ export function useWebSocket(lobbyId: number | null, token: string | null): UseW
     error,
     attempts,
     peersEpoch,
-    locked,
-    lockedEpoch,
     reconnectNow,
   };
 }

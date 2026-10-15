@@ -37,20 +37,20 @@ TEST_DB_NAME = "smpc_test"
 _SAFE_DB_NAME = re.compile(r"\A[a-z0-9_]+\Z")
 
 #: Every table, ordered so the TRUNCATE below reads as the reverse of creation.
-#: This mirrors the schema AFTER 002_smpc.sql. Two names that used to be here are
-#: deliberately absent: `voting_tie_shares` was dropped by that migration, and
-#: `voting_shares` survives only as a read-only VIEW -- PostgreSQL refuses
-#: TRUNCATE on a view ("cannot truncate a view"), so naming it here would break
-#: every database-backed test. The two relay tables that replaced them must be
-#: truncated instead, or ciphertext and A_k rows would leak between tests.
-#: `contacts` belongs here for the same reason: it is a per-account list, so a row
-#: surviving into the next test would read as that test's own address book.
+#: This mirrors the schema AFTER 006_masked_aggregation.sql. Two names that used to
+#: be here are deliberately absent: `slot_aggregates` and `share_blobs` were legacy
+#: from the column-wise relay and 006 now DROPs both, so they no longer exist -- the
+#: pairwise-mask relay stores one masked row per slot in `masked_shares`, which must
+#: be truncated or its rows would leak between tests. `voting_shares` survives only as a
+#: read-only VIEW over `masked_shares` -- PostgreSQL refuses TRUNCATE on a view
+#: ("cannot truncate a view"), so naming it here would break every database-backed
+#: test. `contacts` belongs here for the same reason: it is a per-account list, so
+#: a row surviving into the next test would read as that test's own address book.
 #: `friend_requests` too -- an un-truncated pending request would make the next test's
 #: "already waiting for an answer" assertion pass for the wrong reason.
 _ALL_TABLES = (
     "lobby_results",
-    "slot_aggregates",
-    "share_blobs",
+    "masked_shares",
     "audit_log",
     "friend_requests",
     "lobby_participants",
@@ -183,6 +183,24 @@ def pytest_unconfigure(config: pytest.Config) -> None:
         asyncio.run(_drop_database())
 
 
+def _patch_starlette_status() -> None:
+    """Bridge a status constant that only newer Starlette exposes.
+
+    ``HTTP_422_UNPROCESSABLE_CONTENT`` was added to Starlette after 0.41; the
+    application uses it, and an older Starlette (as a bare developer machine may
+    have) would make ``import app.main`` fail with an AttributeError -- turning
+    every database-backed test into a collection error rather than a skip. Aliasing
+    it to the older spelling, guarded by ``hasattr``, is a no-op on the pinned
+    container versions and lets the same suite run on either. This is a test-only
+    compatibility shim; the application itself must target the pinned versions.
+    """
+    from starlette import status as _status
+
+    if not hasattr(_status, "HTTP_422_UNPROCESSABLE_CONTENT"):
+        _status.HTTP_422_UNPROCESSABLE_CONTENT = _status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+_patch_starlette_status()
 _bootstrap()
 
 

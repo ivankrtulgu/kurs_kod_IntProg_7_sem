@@ -1,23 +1,19 @@
 /**
- * §5.3 — релей зашифрованных долей. Пять вызовов, и ни один из них не несёт
- * оценку: по проводу идут публичные ключи, шифротексты и суммы столбца слота.
+ * §5.3 — релей замаскированных строк. Три вызова, и ни один из них не несёт
+ * исходную оценку: по проводу идут публичные ключи и замаскированные векторы.
  *
  * Порядок вызовов:
  *   1. `fetchPeerList`   — кто в сессии, какой у кого слот и опубликован ли ключ;
  *   2. `publishPeerKey`  — мой публичный ключ (приватный наружу не уходит);
- *   3. `submitShares`    — фаза 1: шифротексты, адресованные чужим слотам;
- *   4. `fetchShareInbox` — фаза 2: конверты, адресованные моему слоту, + флаг барьера;
- *   5. `publishAggregate`— фаза 2: моя сумма столбца A_k.
+ *   3. `submitShares`    — единственная отправка: вектор оценок с попарными
+ *                          масками. Повтор даёт 409, второй фазы нет.
  *
- * Шифрование и разбиение секрета живут в `src/smpc/*` и вызываются отсюда же
- * по цепочке: этот модуль не знает ни про ECDH, ни про AES-GCM.
+ * Вывод масок живёт в `src/smpc/*` и вызывается отсюда же по цепочке: этот модуль
+ * не знает ни про ECDH, ни про HKDF.
  */
 
 import type {
   PeerList,
-  PublishAggregateRequest,
-  PublishAggregateResponse,
-  ShareInbox,
   SubmitSharesRequest,
   SubmitSharesResponse,
 } from '../types';
@@ -60,38 +56,16 @@ export function publishPeerKey(
 }
 
 /**
- * Фаза 1. Тело — ровно `M·(N−1)` шифротекстов и `N−1` шифротекстов поправки.
- * Своя доля в слоте `my_slot` остаётся в браузере и сюда не попадает.
- * 409 — expert уже отправлял фазу 1 (повторная отправка невозможна).
+ * Единственная отправка. Тело — вектор оценок, к каждой из которых прибавлены
+ * попарные маски, плюс (для `ranking_with_ties`) замаскированная поправка `T_k`.
+ * Снять маски не может ни сервер, ни другой эксперт: они выведены из ECDH-секретов
+ * пар. 409 — expert уже отправлял (повторная отправка невозможна).
  */
 export function submitShares(
   lobbyId: number,
   request: SubmitSharesRequest,
 ): Promise<SubmitSharesResponse> {
   return apiRequest<SubmitSharesResponse>(`/lobbies/${lobbyId}/submit-shares`, {
-    method: 'POST',
-    body: request,
-  });
-}
-
-/**
- * Фаза 2, чтение. Возвращает только конверты, адресованные слоту вызывающего,
- * и флаг `locked` — он же работает опросным признаком барьера, если WS молчит.
- */
-export function fetchShareInbox(lobbyId: number, signal?: AbortSignal): Promise<ShareInbox> {
-  return apiRequest<ShareInbox>(`/lobbies/${lobbyId}/shares/inbox`, signal ? { signal } : {});
-}
-
-/**
- * Фаза 2, публикация. `alt_aggregates[j] = A_k[j]` — сумма столбца слота, а не
- * оценка эксперта: `Σ_k A_k = Σ_i v_i` сходится на сервере, но `A_k` ничего
- * не раскрывает отдельно. 409 — слот уже опубликовал свою сумму.
- */
-export function publishAggregate(
-  lobbyId: number,
-  request: PublishAggregateRequest,
-): Promise<PublishAggregateResponse> {
-  return apiRequest<PublishAggregateResponse>(`/lobbies/${lobbyId}/publish-aggregate`, {
     method: 'POST',
     body: request,
   });
