@@ -819,13 +819,6 @@ kbd,
   letter-spacing: var(--track-tight);
 }
 
-.brand__tag {
-  font-size: 0.62rem;
-  letter-spacing: var(--track-caps);
-  text-transform: uppercase;
-  color: var(--ink-3);
-}
-
 .nav {
   display: flex;
   align-items: center;
@@ -888,13 +881,32 @@ kbd,
 
 .page-head {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--s-4);
   margin-bottom: var(--s-6);
   padding-bottom: var(--s-4);
   border-bottom: 1px solid var(--rule);
+}
+
+/* Блок с названием/описанием занимает не больше ~75% ширины, блок действий —
+   свои ~25% и никогда не переносится на следующую строку: длинный заголовок
+   переносится внутри своей колонки, а не выдавливает кнопки вниз. */
+.page-head > :first-child {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 75%;
+  overflow-wrap: break-word;
+}
+
+.page-head > :last-child {
+  flex: 0 0 auto;
+}
+
+/* Заголовок бывает и один — тогда делить ширину не с кем. */
+.page-head > :only-child {
+  max-width: none;
 }
 
 .page-head__eyebrow {
@@ -931,6 +943,10 @@ kbd,
 
 @media (max-width: 60rem) {
   .split { grid-template-columns: minmax(0, 1fr); }
+  /* На узком экране колонки не помещаются: возвращаем перенос, но заголовок
+     занимает всю ширину и всё равно не выдавливает кнопки в никуда. */
+  .page-head { flex-wrap: wrap; }
+  .page-head > :first-child { max-width: none; flex-basis: 100%; }
 }
 
 .row-between {

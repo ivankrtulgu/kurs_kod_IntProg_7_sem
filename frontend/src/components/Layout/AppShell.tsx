@@ -30,7 +30,6 @@ export function AppShell(): JSX.Element {
             </span>
             <span className="brand__text">
               <span className="brand__name">Конфиденциальное ранжирование</span>
-              <span className="brand__tag">оценки остаются конфиденциальными</span>
             </span>
           </div>
           <Nav />
