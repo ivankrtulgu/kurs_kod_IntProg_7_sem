@@ -8,6 +8,7 @@ from app.services.aggregation import (
     TotalsInvariantError,
     borda_scores,
     build_ranking,
+    carries_tie_correction,
     direction_for,
     has_ties,
     is_ranking,
@@ -16,6 +17,7 @@ from app.services.aggregation import (
     methods_for,
     sum_values,
     tie_correction,
+    uses_rank_channel,
     validate_totals,
 )
 
@@ -312,13 +314,42 @@ def test_ranking_types_expose_all_three_methods() -> None:
     assert methods_for("ranking_with_ties") == ["sum", "borda", "kendall_w"]
 
 
-def test_scores_and_choice_expose_only_the_sum() -> None:
-    # Given a score scale and a single choice
-    # When the method list is built, Borda and W do not apply
-    assert methods_for("scores") == ["sum"]
-    assert methods_for("single_choice") == ["sum"]
+def test_scores_expose_the_sum_and_concordance_but_not_borda() -> None:
+    # Given a score scale
+    # When the method list is built, W applies (from the rank channel) but not
+    # Borda: Borda is a function of rank sums, and the published totals for scores
+    # are score sums.
+    assert methods_for("scores") == ["sum", "kendall_w"]
     assert not is_ranking("scores")
+
+
+def test_single_choice_exposes_only_the_sum() -> None:
+    # Given a single-choice ballot
+    # When the method list is built, neither Borda nor W applies: every expert's
+    # induced ranking has the same shape, so W would collapse to a vote
+    # concentration index and stop measuring agreement between orderings.
+    assert methods_for("single_choice") == ["sum"]
     assert not is_ranking("single_choice")
+
+
+def test_only_scores_uses_the_rank_channel() -> None:
+    # The second masked channel (the induced ranking) exists for `scores` alone:
+    # `ranking*` already carry their ranking in `values`, and `single_choice` has
+    # no meaningful induced ranking to send.
+    assert uses_rank_channel("scores")
+    assert not uses_rank_channel("ranking")
+    assert not uses_rank_channel("ranking_with_ties")
+    assert not uses_rank_channel("single_choice")
+
+
+def test_tie_correction_is_carried_by_ties_and_by_scores() -> None:
+    # T_k is meaningful wherever ties exist in the vector that reaches the server:
+    # `ranking_with_ties` sends it directly, `scores` derives it from equal scores.
+    assert carries_tie_correction("ranking_with_ties")
+    assert carries_tie_correction("scores")
+    # `ranking` has no ties at all, and `single_choice` has no rank channel.
+    assert not carries_tie_correction("ranking")
+    assert not carries_tie_correction("single_choice")
 
 
 def test_being_a_ranking_type_is_not_the_same_as_having_ties() -> None:

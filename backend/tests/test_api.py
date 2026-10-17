@@ -43,6 +43,8 @@ async def session(
     extra_invitees: int = 0,
     only_join: int | None = None,
     owner_slot: int | None = None,
+    score_min: int | None = None,
+    score_max: int | None = None,
 ) -> RelaySession:
     """Готовое лобби с вошедшими экспертами, но ещё без опубликованных ключей."""
     relay = RelaySession(client, unique)
@@ -53,6 +55,13 @@ async def session(
         extra_invitees=extra_invitees,
         only_join=only_join,
         owner_slot=owner_slot,
+        # Шкала нужна только типу `scores`; для остальных поля не отправляются,
+        # иначе строгая схема лобби отвергнет лишний ключ.
+        **(
+            {"score_min": score_min, "score_max": score_max}
+            if score_min is not None and score_max is not None
+            else {}
+        ),
     )
     return relay
 
@@ -235,6 +244,69 @@ async def test_t_value_is_required_for_ranking_with_ties(
     assert "t_value is required" in response.json()["detail"]
 
 
+async def test_rank_values_is_required_for_scores(
+    client: httpx.AsyncClient, unique: str, clean_database: None
+) -> None:
+    """Без второго канала W для `scores` неоткуда взять: клиент обязан его прислать."""
+    relay = await session(
+        client,
+        unique,
+        voting_type="scores",
+        alternatives=ALTERNATIVES,
+        score_min=1,
+        score_max=10,
+    )
+    await relay.publish_keys()
+    body, _ = await relay.masked_body(relay.ring[0], [10, 5, 1])
+    body.pop("rank_values")
+    response = await relay.post_shares(relay.ring[0], body)
+
+    assert response.status_code == 422
+    assert "rank_values is required" in response.json()["detail"]
+
+
+async def test_rank_values_is_refused_when_the_lobby_has_no_rank_channel(
+    client: httpx.AsyncClient, unique: str, clean_database: None
+) -> None:
+    """У `ranking` ранги уже в `values`; лишний канал — подмена контракта."""
+    relay = await session(client, unique)
+    await relay.publish_keys()
+    body, _ = await relay.masked_body(relay.ring[0], [1, 2, 3])
+    body["rank_values"] = [1, 2, 3]
+    response = await relay.post_shares(relay.ring[0], body)
+
+    assert response.status_code == 422
+    assert "rank_values is not allowed" in response.json()["detail"]
+
+
+async def test_scores_report_concordance_from_the_derived_ranking(
+    client: httpx.AsyncClient, unique: str, clean_database: None
+) -> None:
+    """`scores` даёт W по порядку, выведенному из оценок, — но не Борда.
+
+    Три эксперта ставят одинаковые оценки, значит и порядок у всех один:
+    `R_j = [3, 6, 9]`, `S = 18`, знаменатель `N²(n³−n) = 216`, `W = 12·18/216 = 1`.
+    Индивидуальных оценок сервер не видит — только замаскированный канал рангов.
+    """
+    relay = await session(
+        client,
+        unique,
+        voting_type="scores",
+        alternatives=ALTERNATIVES,
+        score_min=1,
+        score_max=10,
+    )
+    values = [[10, 5, 1], [10, 5, 1], [10, 5, 1]]
+    artifacts = await relay.run(values)
+
+    assert artifacts.totals == [30, 15, 3]
+    assert artifacts.results["concordance_w"] == 1.0
+    assert artifacts.results["borda_scores"] is None
+    assert artifacts.results["methods"] == ["sum", "kendall_w"]
+    # Канал рангов зашумлён: ни одна строка не равна порядку 1,2,3.
+    assert all(list(row) != [1, 2, 3] for row in artifacts.masked_rank_rows)
+
+
 async def test_a_vector_of_the_wrong_length_is_refused(
     client: httpx.AsyncClient, unique: str, clean_database: None
 ) -> None:
@@ -352,7 +424,7 @@ async def test_the_database_holds_exactly_the_masked_rows_and_nothing_else(
 
     async with raw_pool.acquire() as connection:
         rows = await connection.fetch(
-            "SELECT slot_index, values, t_value "
+            "SELECT slot_index, values, t_value, rank_values "
             "FROM masked_shares WHERE lobby_id = $1 ORDER BY slot_index",
             relay.lobby_id,
         )
@@ -370,13 +442,15 @@ async def test_the_database_holds_exactly_the_masked_rows_and_nothing_else(
         "slot_index",
         "values",
         "t_value",
+        "rank_values",
         "created_at",
     }
     # Точное совпадение, а не включение: сервер обязан хранить то, что получил.
     assert [int(row["slot_index"]) for row in rows] == list(range(EXPERTS))
     assert [list(row["values"]) for row in rows] == artifacts.masked_rows
-    # Для `ranking` поправки нет ни у кого.
+    # Для `ranking` ни поправки, ни канала рангов нет ни у кого.
     assert all(row["t_value"] is None for row in rows)
+    assert all(row["rank_values"] is None for row in rows)
 
     # Колонок для открытой оценки нет, а `values` зашумлены: ни одна строка не
     # совпадает с соответствующей оценкой эксперта.

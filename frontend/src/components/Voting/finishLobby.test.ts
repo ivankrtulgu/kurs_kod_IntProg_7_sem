@@ -85,7 +85,13 @@ const LOBBY = 100;
 const TOKEN = 'token-for-user-7';
 
 function fakeSealed(): SealedVote {
-  return { mySlot: 0, maskedValues: [11, 22], maskedTie: null, alternatives: 2 };
+  return {
+    mySlot: 0,
+    maskedValues: [11, 22],
+    maskedTie: null,
+    maskedRanks: null,
+    alternatives: 2,
+  };
 }
 
 function fakeKey(): ExpertKey {
@@ -192,7 +198,37 @@ describe('finishLobbyForAccount — исходы', () => {
     expect(mocks.fetchPeerList).toHaveBeenCalledWith(LOBBY, { auth: { token: TOKEN } });
     expect(mocks.submitShares).toHaveBeenCalledWith(
       LOBBY,
-      { values: [11, 22], t_value: null },
+      { values: [11, 22], t_value: null, rank_values: null },
+      { token: TOKEN },
+    );
+  });
+
+  it('scores: тело несёт ранговый канал и поправку T_k, а не только оценки', async () => {
+    mocks.readSealedForUser.mockResolvedValue(undefined);
+    mocks.readDraftForUser.mockResolvedValue({ values: [9, 7, 8], complete: true });
+    mocks.getLobby.mockResolvedValue({
+      ...fakeLobby(),
+      voting_type: 'scores',
+    } as unknown as LobbyDetail);
+    mocks.readKeyForUser.mockResolvedValue(fakeKey());
+    mocks.fetchPeerList.mockResolvedValue(fakePeers());
+    mocks.sealVote.mockResolvedValue({
+      sealed: {
+        mySlot: 0,
+        maskedValues: [11, 22, 33],
+        maskedTie: 6,
+        maskedRanks: [44, 55, 66],
+        alternatives: 3,
+      },
+    });
+
+    await expect(finishLobbyForAccount(USER, TOKEN, LOBBY)).resolves.toBe('submitted');
+
+    // Ключевое отличие `scores` от `ranking`: без второго канала у сервера нет W,
+    // поэтому тело обязано нести и `rank_values`, и `t_value`.
+    expect(mocks.submitShares).toHaveBeenCalledWith(
+      LOBBY,
+      { values: [11, 22, 33], t_value: 6, rank_values: [44, 55, 66] },
       { token: TOKEN },
     );
   });

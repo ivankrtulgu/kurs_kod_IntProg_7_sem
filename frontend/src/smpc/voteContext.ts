@@ -21,7 +21,8 @@
  *   * `recipientSlot` — второй слот пары. Формально он уже неявен в ECDH, но обе
  *     стороны знают его локально, поэтому он остаётся в контексте явно: адресация
  *     проверяется дважды, а не один раз;
- *   * `altIndex` и `kind` — столбец и вид данных (оценка либо поправка `T_k`).
+ *   * `altIndex` и `kind` — столбец и вид данных (оценка, поправка `T_k` либо ранг
+ *     второго канала).
  *
  * ## Почему раскладка бинарная, а не склейка строк
  *
@@ -40,7 +41,7 @@
  * 89   4  sender_slot,          u32 BE
  * 93   4  recipient_slot,       u32 BE
  * 97   4  alt_index,            u32 BE
- * 101  1  kind: 0x01 = value, 0x02 = tie
+ * 101  1  kind: 0x01 = value, 0x02 = tie, 0x03 = rank
  * ───────
  * 102 байта всего, ровно CONTEXT_LENGTH
  * ```
@@ -65,8 +66,8 @@
 
 import { SmpcError } from './splitSecret';
 
-/** Что именно шифруется: оценка альтернативы либо поправка на неразличимость. */
-export type ShareKind = 'value' | 'tie';
+/** Что именно шифруется: оценка, поправка на неразличимость либо ранг канала W. */
+export type ShareKind = 'value' | 'tie' | 'rank';
 
 /**
  * Версия формата. Одна константа на оба места: она же входит в канонические
@@ -92,7 +93,7 @@ const HEX_DIGEST_LENGTH = DIGEST_BYTES * 2;
 /** `u32` — верхняя граница, выше которой поле в раскладку не помещается. */
 const UINT32_LIMIT = 0x1_0000_0000;
 
-const KIND_CODE: Readonly<Record<ShareKind, number>> = { value: 0x01, tie: 0x02 };
+const KIND_CODE: Readonly<Record<ShareKind, number>> = { value: 0x01, tie: 0x02, rank: 0x03 };
 
 /** Полный размер канонической раскладки в байтах. */
 export const CONTEXT_LENGTH = LABEL_BYTES + 4 + 4 + DIGEST_BYTES + DIGEST_BYTES + 4 + 4 + 4 + 1;

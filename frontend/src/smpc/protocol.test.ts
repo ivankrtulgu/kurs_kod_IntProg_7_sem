@@ -38,10 +38,12 @@ function maskedFor(
   slot: number,
   values: readonly number[],
   tieValue: number | null = null,
+  rankValues: readonly number[] | null = null,
 ) {
   return buildMaskedVote({
     values,
     tieValue,
+    rankValues,
     mySlot: slot,
     peers: peersFromRing(ring),
     myPrivateKey: expertAt(ring, slot).privateKey,
@@ -113,6 +115,41 @@ describe('buildMaskedVote — сумма по слотам равна сумме
     expect(row.maskedTie).toBeNull();
   });
 
+  it('ранговый канал маскируется тем же путём и его сумма тоже сходится', async () => {
+    const ring = await generateExpertRing(3);
+    const session = await testSession(ring);
+    const values = [
+      [10, 5, 1],
+      [1, 5, 10],
+      [5, 5, 5],
+    ];
+    const ranks = [
+      [1, 2, 3],
+      [3, 2, 1],
+      [2, 2, 2],
+    ];
+    const rows = await Promise.all(
+      ring.map((_, slot) =>
+        maskedFor(ring, session, slot, values[slot] ?? [], 0, ranks[slot] ?? []),
+      ),
+    );
+    for (let slot = 0; slot < ring.length; slot += 1) {
+      expect(rows[slot]?.maskedRanks).not.toEqual(ranks[slot]);
+    }
+    for (let alt = 0; alt < 3; alt += 1) {
+      expect(sum(rows.map((row) => row.maskedRanks?.[alt] ?? 0))).toBe(
+        sum(ranks.map((row) => row[alt] ?? 0)),
+      );
+    }
+  });
+
+  it('rankValues === null даёт maskedRanks === null', async () => {
+    const ring = await generateExpertRing(3);
+    const session = await testSession(ring);
+    const row = await maskedFor(ring, session, 0, [1, 2, 3], null, null);
+    expect(row.maskedRanks).toBeNull();
+  });
+
   it('пять слотов: сумма по слотам сходится и на большем составе', async () => {
     const ring = await generateExpertRing(5);
     const session = await testSession(ring, { alternatives: ['A', 'B', 'C'] });
@@ -140,6 +177,7 @@ describe('buildMaskedVote — порядок и адресация', () => {
     const shuffled = await buildMaskedVote({
       values: [4, 5, 6],
       tieValue: null,
+      rankValues: null,
       mySlot: 0,
       peers: [...peersFromRing(ring)].reverse(),
       myPrivateKey: expertAt(ring, 0).privateKey,
@@ -206,6 +244,16 @@ describe('buildMaskedVote — привязка к контексту', () => {
     const row = await maskedFor(ring, session, 0, [0, 0, 0], 0);
     expect(row.maskedValues[0]).not.toBe(row.maskedTie);
   });
+
+  it('rank даёт маску, отличную и от value, и от tie при одном индексе', async () => {
+    const ring = await generateExpertRing(3);
+    const session = await testSession(ring);
+    // Все три канала равны нулю, поэтому разница — ровно в виде данных: три
+    // разных `kind` обязаны давать три разных маски на одном `altIndex`.
+    const row = await maskedFor(ring, session, 0, [0, 0, 0], 0, [0, 0, 0]);
+    expect(row.maskedValues[0]).not.toBe(row.maskedRanks?.[0]);
+    expect(row.maskedTie).not.toBe(row.maskedRanks?.[0]);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -229,6 +277,7 @@ describe('buildMaskedVote — проверки входа', () => {
       buildMaskedVote({
         values: [1, 2, 3],
         tieValue: null,
+        rankValues: null,
         mySlot: 1,
         peers: broken,
         myPrivateKey: expertAt(ring, 1).privateKey,
@@ -245,6 +294,7 @@ describe('buildMaskedVote — проверки входа', () => {
       buildMaskedVote({
         values: [1, 2, 3],
         tieValue: null,
+        rankValues: null,
         mySlot: 0,
         peers: withoutMiddle,
         myPrivateKey: expertAt(ring, 0).privateKey,
@@ -263,6 +313,7 @@ describe('buildMaskedVote — проверки входа', () => {
         buildMaskedVote({
           values: [1, 2, 3],
           tieValue: null,
+          rankValues: null,
           mySlot,
           peers,
           myPrivateKey: privateKey,
@@ -285,6 +336,7 @@ describe('buildMaskedVote — проверки входа', () => {
       buildMaskedVote({
         values: [1, 2, 3],
         tieValue: null,
+        rankValues: null,
         mySlot: 0,
         peers: doubled,
         myPrivateKey: first.privateKey,

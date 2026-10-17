@@ -26,8 +26,10 @@ from app.services.smpc import (
     ShareValidationError,
     json_int_list,
     stage_masked_vote,
+    sum_masked_ranks,
     sum_masked_ties,
     sum_masked_values,
+    validate_masked_ranks,
     validate_masked_tie,
     validate_masked_values,
 )
@@ -38,6 +40,7 @@ from smpc_client import (
     TIE_ALT_INDEX,
     SmpcError,
     context_salt,
+    induced_ranks,
     make_ring,
     mask_info,
     masked_tie,
@@ -319,9 +322,64 @@ def test_validate_masked_tie_presence_rules() -> None:
 
 def test_stage_masked_vote_returns_a_canonical_payload() -> None:
     staged = stage_masked_vote([1, 2, 3], None, alternatives_count=3, needs_ties=False)
-    assert staged == MaskedVote(values=[1, 2, 3], t_value=None)
+    assert staged == MaskedVote(values=[1, 2, 3], t_value=None, rank_values=None)
     tied = stage_masked_vote([1, 2, 3], 6, alternatives_count=3, needs_ties=True)
-    assert tied == MaskedVote(values=[1, 2, 3], t_value=6)
+    assert tied == MaskedVote(values=[1, 2, 3], t_value=6, rank_values=None)
+
+
+def test_stage_masked_vote_carries_the_rank_channel_when_asked() -> None:
+    staged = stage_masked_vote(
+        [10, 5, 1],
+        6,
+        alternatives_count=3,
+        needs_ties=True,
+        rank_values=[7, 8, 9],
+        needs_rank_channel=True,
+    )
+    assert staged == MaskedVote(values=[10, 5, 1], t_value=6, rank_values=[7, 8, 9])
+
+
+def test_validate_masked_ranks_presence_rules() -> None:
+    assert validate_masked_ranks([1, 2, 3], 3, needed=True) == [1, 2, 3]
+    assert validate_masked_ranks(None, 3, needed=False) is None
+    with pytest.raises(ShareValidationError, match="required"):
+        validate_masked_ranks(None, 3, needed=True)
+    with pytest.raises(ShareValidationError, match="must be null"):
+        validate_masked_ranks([1, 2, 3], 3, needed=False)
+    with pytest.raises(ShareValidationError, match="entries"):
+        validate_masked_ranks([1, 2], 3, needed=True)
+
+
+def test_sum_masked_ranks_reads_an_absent_channel_as_zero() -> None:
+    assert sum_masked_ranks([None, None], 3, needs_rank_channel=False) == [0, 0, 0]
+    assert sum_masked_ranks([[1, 2, 3], [4, 5, 6]], 3, needs_rank_channel=True) == [5, 7, 9]
+    with pytest.raises(ShareValidationError, match="is null"):
+        sum_masked_ranks([[1, 2, 3], None], 3, needs_rank_channel=True)
+    with pytest.raises(ShareValidationError, match="must be null"):
+        sum_masked_ranks([[1, 2, 3]], 3, needs_rank_channel=False)
+
+
+def test_induced_ranks_orders_by_score_and_preserves_the_sum() -> None:
+    # Единодушие: оценки по убыванию дают строгий порядок 1..M.
+    assert induced_ranks([10, 5, 1]) == [1, 2, 3]
+    # Обратный порядок оценок — обратный порядок рангов.
+    assert induced_ranks([1, 5, 10]) == [3, 2, 1]
+    # Ничья нечётного размера переживает Largest-Remainder: три равные верхние
+    # оценки получают общий средний ранг 2, четвёртая — 4. Σ r_j = n(n+1)/2 = 10.
+    ranks = induced_ranks([5, 5, 5, 1])
+    assert ranks == [2, 2, 2, 4]
+    assert sum(ranks) == 10
+
+
+def test_induced_ranks_always_sums_to_n_n_plus_one_over_two() -> None:
+    import itertools
+
+    # Сумма сохраняется даже когда все оценки равны (тогда вектор — все средние
+    # ранги, не перестановка): это и есть инвариант, который проверяет сервер.
+    for scores in itertools.product(range(3), repeat=3):
+        ranks = induced_ranks(list(scores))
+        assert sum(ranks) == 6, (scores, ranks)
+        assert all(1 <= rank <= 3 for rank in ranks), (scores, ranks)
 
 
 def test_sum_masked_values_rejects_rows_it_cannot_add() -> None:

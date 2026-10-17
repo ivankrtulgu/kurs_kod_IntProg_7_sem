@@ -21,8 +21,10 @@
 Что демонстрируется
 -------------------
 * 4 типа голосования: `ranking`, `ranking_with_ties`, `scores`, `single_choice`;
-* 3 метода агрегации (метод сумм рангов, принцип Борда, коэффициент конкордации
-  Кендалла W) — расчёт идёт на сервере из уже собранных сумм;
+* методы агрегации: сумма, принцип Борда (для ранжирований) и коэффициент
+  конкордации Кендалла W (для ранжирований и для `scores` — во втором случае W
+  считается по порядку, который клиент вывел из своих оценок и прислал отдельным
+  замаскированным каналом); расчёт идёт на сервере из уже собранных сумм;
 * согласованность: от `W = 1` (единодушие) через промежуточную до `W = 0` (полный
   разнобой) — на одинаковом числе экспертов и альтернатив;
 * поправка на неразличимые альтернативы `T_k` (§4.3) у типа `ranking_with_ties`;
@@ -69,7 +71,9 @@ sys.path.insert(0, str(_BACKEND_ROOT / "tests"))
 
 from smpc_client import (  # noqa: E402  (после sys.path)
     Expert,
+    induced_ranks,
     make_ring,
+    masked_ranks,
     masked_tie,
     masked_values,
     public_key_set,
@@ -300,8 +304,21 @@ class Demo:
         assert body["roster_closed"] is True, body
         assert body["roster_ready_count"] == EXPERTS, body
 
-    async def submit(self, lobby_id: int, expert: Expert, values: list[int], tie: int | None) -> None:
-        """Фаза 1: замаскировать вектор одного эксперта и отправить одной строкой."""
+    async def submit(
+        self,
+        lobby_id: int,
+        expert: Expert,
+        values: list[int],
+        tie: int | None,
+        voting_type: str,
+    ) -> None:
+        """Фаза 1: замаскировать вектор одного эксперта и отправить одной строкой.
+
+        Для `scores` вместе с оценками уходит ВТОРОЙ замаскированный канал — порядок,
+        выведенный из этих же оценок, и его `T_k`. Так сервер считает W, не видя ни
+        одной оценки: канал зашумлён теми же попарными масками, что и оценки, но
+        под другим `kind`.
+        """
         all_keys = public_key_set(self.ring)
         masked = masked_values(
             values=values,
@@ -311,7 +328,23 @@ class Demo:
             lobby_id=lobby_id,
         )
         body: dict[str, object] = {"values": masked}
-        if tie is not None:
+        if voting_type == "scores":
+            ranks = induced_ranks(values)
+            body["t_value"] = masked_tie(
+                value=tie_correction_of(ranks),
+                my_slot=expert.slot,
+                ring=self.ring,
+                all_public_keys=all_keys,
+                lobby_id=lobby_id,
+            )
+            body["rank_values"] = masked_ranks(
+                values=ranks,
+                my_slot=expert.slot,
+                ring=self.ring,
+                all_public_keys=all_keys,
+                lobby_id=lobby_id,
+            )
+        elif tie is not None:
             body["t_value"] = masked_tie(
                 value=tie,
                 my_slot=expert.slot,
@@ -403,10 +436,13 @@ def build_scenarios() -> list[Scenario]:
         ),
         Scenario(
             key="scores",
-            title="Демо: оценки 1–10 (метод сумм)",
+            title="Демо: оценки 1–10 (сумма + согласованность)",
             voting_type="scores",
             build=lambda: (scores_matrix(), None),
-            expect="только сумма: направление «больше — лучше», Борда и W не считаются",
+            expect=(
+                "сумма оценок (больше — лучше) и W по порядку, выведенному из оценок; "
+                "Борда не считается"
+            ),
             extra={"score_min": SCORE_MIN, "score_max": SCORE_MAX},
         ),
         Scenario(
@@ -475,7 +511,9 @@ async def run_scenario(demo: Demo, scenario: Scenario, existing: dict[str, int])
                 # Последний эксперт не голосует: лобби остаётся активным.
                 continue
             expert_tie = None if tie is None else tie[position]
-            await demo.submit(lobby_id, expert, list(values[position]), expert_tie)
+            await demo.submit(
+                lobby_id, expert, list(values[position]), expert_tie, scenario.voting_type
+            )
     results = await demo.results(lobby_id)
     detail = await demo.detail(lobby_id)
     return {

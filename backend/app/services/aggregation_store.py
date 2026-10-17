@@ -19,6 +19,7 @@ import asyncpg
 from app.services.smpc import (
     ShareValidationError,
     json_int_list,
+    sum_masked_ranks,
     sum_masked_ties,
     sum_masked_values,
 )
@@ -26,15 +27,15 @@ from app.services.smpc import (
 #: Read in slot order so the aggregation is deterministic. The row order cannot
 #: change a sum, but a stable read makes two reads byte-identical.
 _ROWS_SQL = """
-SELECT slot_index, values, t_value
+SELECT slot_index, values, t_value, rank_values
   FROM masked_shares
  WHERE lobby_id = $1
  ORDER BY slot_index
 """
 _SUBMITTED_SLOTS_SQL = "SELECT slot_index FROM masked_shares WHERE lobby_id = $1"
 _INSERT_SQL = """
-INSERT INTO masked_shares (lobby_id, slot_index, values, t_value)
-VALUES ($1, $2, $3::jsonb, $4)
+INSERT INTO masked_shares (lobby_id, slot_index, values, t_value, rank_values)
+VALUES ($1, $2, $3::jsonb, $4, $5::jsonb)
 """
 #: ``SUM`` over a ``bigint`` widens to ``numeric`` in PostgreSQL, so asyncpg would
 #: hand back a ``Decimal``. The explicit cast keeps the scalar a Python ``int`` and
@@ -45,11 +46,13 @@ _COUNT_SQL = "SELECT COUNT(*) FROM masked_shares WHERE lobby_id = $1"
 
 @dataclass(frozen=True, slots=True)
 class MaskedShare:
-    """One slot's masked row: ``y_i`` and its masked tie correction."""
+    """One slot's masked row: ``y_i``, its masked tie correction, and (for
+    ``scores``) the masked induced ranking that feeds Kendall W."""
 
     slot_index: int
     values: list[int]
     t_value: int | None
+    rank_values: list[int] | None
 
 
 async def insert_masked_share(
@@ -58,9 +61,17 @@ async def insert_masked_share(
     slot_index: int,
     values: list[int],
     t_value: int | None,
+    rank_values: list[int] | None = None,
 ) -> None:
     """Persist ``y_i``. The UNIQUE(lobby_id, slot_index) key is the resubmit guard."""
-    await conn.execute(_INSERT_SQL, lobby_id, slot_index, list(values), t_value)
+    await conn.execute(
+        _INSERT_SQL,
+        lobby_id,
+        slot_index,
+        list(values),
+        t_value,
+        None if rank_values is None else list(rank_values),
+    )
 
 
 async def load_masked_shares(
@@ -72,11 +83,18 @@ async def load_masked_shares(
     for row in rows:
         raw_tie = row["t_value"]
         tie = None if raw_tie is None else int(raw_tie)
+        raw_ranks = row["rank_values"]
+        ranks = (
+            None
+            if raw_ranks is None
+            else json_int_list(raw_ranks, alternatives_count, "rank_values")
+        )
         shares.append(
             MaskedShare(
                 slot_index=int(row["slot_index"]),
                 values=json_int_list(row["values"], alternatives_count, "values"),
                 t_value=tie,
+                rank_values=ranks,
             )
         )
     return shares
@@ -135,11 +153,28 @@ def masked_tie_correction(shares: list[MaskedShare], *, needs_ties: bool) -> int
     return sum_masked_ties((share.t_value for share in shares), needs_ties=needs_ties)
 
 
+def masked_rank_totals(
+    shares: list[MaskedShare], alternatives_count: int, *, needs_rank_channel: bool
+) -> list[int]:
+    """``R_j = sum_i rank_i[j]`` from the rank channel (``scores`` only).
+
+    The masks cancel exactly as they do for ``values``: the client masked its own
+    induced ranking with the same pairwise protocol, so the server can sum the
+    channel without ever being able to order a single expert's scores.
+    """
+    return sum_masked_ranks(
+        (share.rank_values for share in shares),
+        alternatives_count,
+        needs_rank_channel=needs_rank_channel,
+    )
+
+
 __all__ = [
     "MaskedShare",
     "every_slot_submitted",
     "insert_masked_share",
     "load_masked_shares",
+    "masked_rank_totals",
     "masked_tie_correction",
     "masked_totals",
     "stored_tie_correction_sum",

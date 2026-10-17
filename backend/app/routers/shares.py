@@ -38,6 +38,7 @@ from app.services.aggregation_store import (
     insert_masked_share,
     submitted_slot_indices,
 )
+from app.services.aggregation import carries_tie_correction, uses_rank_channel
 from app.services.barriers import load_roster_state
 from app.services.lobby_state import (
     load_counts,
@@ -70,7 +71,6 @@ ROSTER_UNDERSTAFFED: Final[str] = (
     "submission is locked: only {slots} of {required} slots are staffed, so this lobby "
     "can never close its roster; the owner must invite more experts"
 )
-TIED_VOTING_TYPE: Final[str] = "ranking_with_ties"
 
 #: The write-once guard, identified by TABLE rather than by constraint name. An
 #: insert that trips it is a protocol event (a resubmission), so it is translated
@@ -92,10 +92,6 @@ def _shape_error(message: str) -> HTTPException:
 def _state_conflict(message: str) -> HTTPException:
     """A well-formed request refused because of where the protocol currently is."""
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=message)
-
-
-def _is_tie_voting(access: LobbyAccess) -> bool:
-    return str(access.lobby["voting_type"]) == TIED_VOTING_TYPE
 
 
 async def _require_my_slot(
@@ -136,15 +132,33 @@ async def submit_shares(
     """
     if access.lobby["status"] != "active":
         raise _state_conflict("lobby is already completed")
-    needs_ties = _is_tie_voting(access)
+    voting_type = str(access.lobby["voting_type"])
+    # Two independent gates, not one: a tie correction and a rank channel are
+    # different payloads for different reasons. Ties are expected for
+    # `ranking_with_ties` AND for `scores` (its induced ranking has its own ties);
+    # the rank channel is expected for `scores` alone. Presence is checked here so
+    # the mismatch is a 422 about the contract, before any value is parsed.
+    needs_ties = carries_tie_correction(voting_type)
+    needs_ranks = uses_rank_channel(voting_type)
     if needs_ties and payload.t_value is None:
         raise HTTPException(
-            status_code=UNPROCESSABLE, detail=f"t_value is required for {TIED_VOTING_TYPE}"
+            status_code=UNPROCESSABLE,
+            detail=f"t_value is required for voting_type={voting_type}",
         )
     if not needs_ties and payload.t_value is not None:
         raise HTTPException(
             status_code=UNPROCESSABLE,
-            detail=f"t_value is not allowed for voting_type={access.lobby['voting_type']}",
+            detail=f"t_value is not allowed for voting_type={voting_type}",
+        )
+    if needs_ranks and payload.rank_values is None:
+        raise HTTPException(
+            status_code=UNPROCESSABLE,
+            detail=f"rank_values is required for voting_type={voting_type}",
+        )
+    if not needs_ranks and payload.rank_values is not None:
+        raise HTTPException(
+            status_code=UNPROCESSABLE,
+            detail=f"rank_values is not allowed for voting_type={voting_type}",
         )
 
     experts_count = int(access.lobby["experts_required"])
@@ -157,6 +171,8 @@ async def submit_shares(
             payload.t_value,
             alternatives_count=alternatives_count,
             needs_ties=needs_ties,
+            rank_values=payload.rank_values,
+            needs_rank_channel=needs_ranks,
         )
     except ShareValidationError as exc:
         raise _shape_error(str(exc)) from exc
@@ -187,7 +203,12 @@ async def submit_shares(
                     )
                 )
             await insert_masked_share(
-                conn, lobby_id, sender_slot, staged.values, staged.t_value
+                conn,
+                lobby_id,
+                sender_slot,
+                staged.values,
+                staged.t_value,
+                staged.rank_values,
             )
             await conn.execute(_AUDIT_SQL, user.id, lobby_id, "submit_shares")
             counts = await load_counts(conn, lobby_id)

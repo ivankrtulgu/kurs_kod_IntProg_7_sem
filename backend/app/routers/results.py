@@ -29,15 +29,17 @@ from app.services.aggregation import (
     TotalsInvariantError,
     borda_scores,
     build_ranking,
+    carries_tie_correction,
     direction_for,
-    has_ties,
     is_ranking,
     kendall_w,
     methods_for,
+    uses_rank_channel,
     validate_totals,
 )
 from app.services.aggregation_store import (
     load_masked_shares,
+    masked_rank_totals,
     masked_tie_correction,
     masked_totals,
     stored_tie_correction_sum,
@@ -198,15 +200,16 @@ async def compute_and_store_results(
         score_max=lobby["score_max"],
         lobby_id=lobby_id,
     )
-    # T_k is only meaningful where ties exist; for the other three voting types the
-    # stored column is NULL and the correction is exactly zero.
+    # T_k is meaningful where ties exist: `ranking_with_ties` (from its own
+    # ranking vector) and `scores` (from the ranking its scores imply). Both carry
+    # a masked correction; the other two types store NULL and the sum is exactly 0.
     #
-    # The guard is `has_ties`, not `is_ranking`: both are about Kendall W, but
-    # only `ranking_with_ties` has a T_k. `masked_tie_correction` takes
-    # `needs_ties` and decides for itself, so a non-null correction where none is
-    # expected is still refused instead of being ignored.
+    # The guard is `carries_tie_correction`, not `is_ranking`: both are about
+    # Kendall W, but not every ranking type has a T_k. `masked_tie_correction`
+    # takes `needs_ties` and decides for itself, so a non-null correction where
+    # none is expected is still refused instead of being ignored.
     tie_correction_sum = masked_tie_correction(
-        shares, needs_ties=has_ties(voting_type)
+        shares, needs_ties=carries_tie_correction(voting_type)
     )
 
     borda = (
@@ -214,9 +217,35 @@ async def compute_and_store_results(
         if is_ranking(voting_type)
         else None
     )
+    # W is read off RANK sums. For `ranking*` those are the `totals` themselves;
+    # for `scores` they come from the second masked channel, which each client
+    # filled with the ranking its own scores imply. No other type has a ranking to
+    # correlate orderings over.
+    w_totals: list[int] | None
+    if is_ranking(voting_type):
+        w_totals = totals
+    elif uses_rank_channel(voting_type):
+        w_totals = masked_rank_totals(
+            shares, alternatives_count, needs_rank_channel=True
+        )
+        # The same rank-sum invariant a ranking lobby is held to: every expert's
+        # induced vector adds up to M(M+1)/2. A channel that violates it is
+        # corrupt (or was built wrong), and publishing a W from it would be a lie,
+        # so it is refused exactly like an impossible score/rank total.
+        _refuse_impossible_totals(
+            w_totals,
+            voting_type="ranking",
+            experts_count=experts_count,
+            alternatives_count=alternatives_count,
+            score_min=None,
+            score_max=None,
+            lobby_id=lobby_id,
+        )
+    else:
+        w_totals = None
     concordance_w = (
-        kendall_w(totals, experts_count, alternatives_count, tie_correction_sum)
-        if is_ranking(voting_type)
+        kendall_w(w_totals, experts_count, alternatives_count, tie_correction_sum)
+        if w_totals is not None
         else None
     )
     ranking = build_ranking(totals, borda, direction_for(voting_type))
@@ -252,13 +281,16 @@ async def get_results(
         )
     alternatives: list[str] = list(access.lobby["alternatives"])
     voting_type = str(access.lobby["voting_type"])
-    # `has_ties`, not `is_ranking`, for the same reason as the write path above.
-    # Today `stored_tie_correction_sum` survives a plain `ranking` lobby only by
-    # accident: SQL SUM over an all-NULL column yields NULL and the helper maps
-    # that to 0. That is a coincidence of the storage layer, not a contract, and
-    # it would break the moment the column stopped being summed in SQL.
+    # `carries_tie_correction`, not `is_ranking`, for the same reason as the write
+    # path above: `ranking_with_ties` and `scores` both carry a T_k, `ranking` and
+    # `single_choice` do not. Today `stored_tie_correction_sum` would survive a
+    # `ranking` lobby only by accident -- SQL SUM over an all-NULL column yields
+    # NULL and the helper maps that to 0. That is a coincidence of the storage
+    # layer, not a contract, so the guard stays explicit.
     tie_correction_sum = (
-        await stored_tie_correction_sum(pool, lobby_id) if has_ties(voting_type) else 0
+        await stored_tie_correction_sum(pool, lobby_id)
+        if carries_tie_correction(voting_type)
+        else 0
     )
     participant_count = await pool.fetchval(_PARTICIPANT_COUNT_SQL, lobby_id)
     return Results(

@@ -200,8 +200,14 @@ export interface InviteRequest {
 export interface SubmitSharesRequest {
   /** `y_i[j]` по индексу альтернативы: оценки плюс маски. */
   values: number[];
-  /** Замаскированная `T_k`; обязательна только для `ranking_with_ties`, иначе null. */
+  /** Замаскированная `T_k`; обязательна для `ranking_with_ties` и `scores`, иначе null. */
   t_value?: number | null;
+  /**
+   * Второй замаскированный канал: ранжировка, выведенная экспертом из своих
+   * оценок. Существует только для `scores` — у него рангов на сервере нет ни у
+   * кого, и лишь этот вектор даёт W. Для остальных типов поле обязано быть null.
+   */
+  rank_values?: number[] | null;
 }
 
 export interface SubmitSharesResponse {

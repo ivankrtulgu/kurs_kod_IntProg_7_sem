@@ -7,7 +7,7 @@
  */
 
 import type { SealedVote } from '../../store/expertSession';
-import type { SubmitSharesRequest } from '../../types';
+import type { SubmitSharesRequest, VotingType } from '../../types';
 import type { Stage } from './stages';
 
 /**
@@ -16,13 +16,19 @@ import type { Stage } from './stages';
  * `sealed`, и никакого пересчёта масок здесь не происходит.
  *
  * `t_value` для лобби без ничьих уходит как `null`: сервер такое поле отклоняет,
- * а для ранжирования с ничьями оно обязательно — даже когда при `N = 1` значение
- * всё равно маскируется.
+ * а для ранжирования с ничьями (и для `scores`, чей ранговый канал может содержать
+ * ничьи) оно обязательно. `rank_values` заполняется только для `scores` — у него
+ * рангов на сервере нет ни у кого, и лишь отсюда берётся W; для остальных типов
+ * поле обязано быть null, и сервер отклонит не-null.
  */
-export function phaseOneBody(sealed: SealedVote, withTies: boolean): SubmitSharesRequest {
-  return withTies
-    ? { values: sealed.maskedValues, t_value: sealed.maskedTie }
-    : { values: sealed.maskedValues, t_value: null };
+export function phaseOneBody(sealed: SealedVote, votingType: VotingType): SubmitSharesRequest {
+  const carriesTie = votingType === 'ranking_with_ties' || votingType === 'scores';
+  const usesRankChannel = votingType === 'scores';
+  return {
+    values: sealed.maskedValues,
+    t_value: carriesTie ? sealed.maskedTie : null,
+    rank_values: usesRankChannel ? sealed.maskedRanks : null,
+  };
 }
 
 /** Признаки, из которых выводится этап; ни один не выводится из остальных. */

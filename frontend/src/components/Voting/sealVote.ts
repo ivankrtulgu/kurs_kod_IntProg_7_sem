@@ -10,9 +10,16 @@
  *   3. `tieCorrection` по тем же целым рангам — единственный источник T_k;
  *   4. замаскировать **этот** вектор, а не исходный черновик.
  *
- * Вектор `values`, по которому выводятся маски оценок, и вектор, по которому
- * посчитан T_k, — один и тот же массив. Иначе Σ T_k в W не сошлась бы с тем, что
- * реально прислали эксперты.
+ * Для `scores` шагов два: вектором, который маскируется под `kind='value'`, остаются
+ * сами ОЦЕНКИ (они и есть голос), но из них же выводится ВТОРОЙ вектор — порядок,
+ * который эти оценки задают (равные оценки = ничья, §4.5). Этот порядок маскируется
+ * под `kind='rank'` и идёт отдельной строкой: серверу ранги неизвестны, и только
+ * они дают ему W. T_k для `scores` считается именно по РАНГАМ, а не по оценкам —
+ * они входят в знаменатель W.
+ *
+ * Вектор, по которому маскируются оценки, и вектор, по которому посчитан T_k,
+ * обязаны согласоваться: иначе Σ T_k в W не сошлась бы с тем, что реально прислали
+ * эксперты.
  *
  * Ничего из этого не покидает браузер: наружу уходит только замаскированная
  * строка `y_i` — суммы, из которых попарные маски сокращаются при сложении по
@@ -20,17 +27,23 @@
  * ECDH-секретов пар (см. `smpc/protocol.ts`).
  */
 
-import { integerizeTieRanks, type TieGroups } from '../../smpc/ranks';
+import { inducedRanksFromScores, integerizeTieRanks, type TieGroups } from '../../smpc/ranks';
 import { buildMaskedVote, SmpcError, type PeerSlot } from '../../smpc/protocol';
 import { tieCorrection } from '../../smpc/tieCorrection';
 import type { SessionKeys } from '../../smpc/voteContext';
 import type { SealedVote } from '../../store/expertSession';
-import type { VoteDraft } from '../../types';
+import type { VoteDraft, VotingType } from '../../types';
 
 export interface SealVoteParams {
   draft: VoteDraft;
-  /** `true` только для `ranking_with_ties`: только там нужны группы и T_k. */
-  withTies: boolean;
+  /**
+   * Тип лобби. Он, а не булев флаг, решает три независимых вопроса: нужны ли
+   * группы и Largest-Remainder (`ranking_with_ties`), нужна ли поправка T_k
+   * (`ranking_with_ties` и `scores`) и нужен ли второй ранговый канал (только
+   * `scores`). Сводить три разных решения к одному флагу было бы источником
+   * молчаливых расхождений с сервером.
+   */
+  votingType: VotingType;
   mySlot: number;
   peers: readonly PeerSlot[];
   /**
@@ -73,26 +86,39 @@ export function groupsFromValues(values: readonly number[]): TieGroups {
 }
 
 /** Целые значения, по которым считаются и T_k, и маски оценок. */
-export function finalValues(draft: VoteDraft, withTies: boolean): number[] {
-  if (!withTies) return [...draft.values];
-  const groups = groupsFromValues(draft.values);
-  return integerizeTieRanks(draft.values.length, groups);
+export function finalValues(draft: VoteDraft, votingType: VotingType): number[] {
+  if (votingType === 'ranking_with_ties') {
+    return integerizeTieRanks(draft.values.length, groupsFromValues(draft.values));
+  }
+  return [...draft.values];
 }
 
 export async function sealVote(params: SealVoteParams): Promise<SealedVoteResult> {
-  const values = finalValues(params.draft, params.withTies);
+  const values = finalValues(params.draft, params.votingType);
   if (values.length === 0) {
     throw new SmpcError('пустой вектор оценок: нечего замаскировать');
   }
 
-  const hasTies = params.withTies && new Set(values).size !== values.length;
-  // T_k едет в одной строке с оценками, но под своим видом данных (`kind='tie'`),
-  // поэтому его маски не смешиваются с масками оценок даже при равном индексе.
-  const tieValue = params.withTies ? tieCorrection(values) : null;
+  // Ранговый канал нужен только `scores`: у него на сервере нет ни одной
+  // ранжировки, и W неоткуда взять. Ранги выводятся из тех же оценок и
+  // маскируются отдельным видом данных, чтобы не смешаться с ними.
+  let rankValues: number[] | null = null;
+  if (params.votingType === 'scores') {
+    rankValues = inducedRanksFromScores(values.length, values);
+  }
+
+  const carriesTie = params.votingType === 'ranking_with_ties' || params.votingType === 'scores';
+  // T_k считается по вектору, который реально уходит: для `scores` это ранги
+  // второго канала, потому что именно они входят в знаменатель W.
+  const tieSource = rankValues ?? values;
+  const tieValue = carriesTie ? tieCorrection(tieSource) : null;
+
+  const hasTies = params.votingType === 'ranking_with_ties' && new Set(values).size !== values.length;
 
   const built = await buildMaskedVote({
     values,
     tieValue,
+    rankValues,
     mySlot: params.mySlot,
     peers: params.peers,
     myPrivateKey: params.privateKey,
@@ -103,6 +129,7 @@ export async function sealVote(params: SealVoteParams): Promise<SealedVoteResult
     mySlot: params.mySlot,
     maskedValues: built.maskedValues,
     maskedTie: built.maskedTie,
+    maskedRanks: built.maskedRanks,
     alternatives: values.length,
   };
 

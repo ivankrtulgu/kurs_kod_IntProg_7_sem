@@ -25,6 +25,7 @@ function fakeVote(tag: number): SealedVote {
     mySlot: 0,
     maskedValues: [tag],
     maskedTie: null,
+    maskedRanks: null,
     alternatives: 1,
   };
 }

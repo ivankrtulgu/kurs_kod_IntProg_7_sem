@@ -176,6 +176,65 @@ export function integerizeTieRanks(alternativesCount: number, groups: TieGroups)
 }
 
 /**
+ * Группы неразличимых альтернатив, которые задаёт вектор **оценок**: равные
+ * оценки — это ничья, и группы упорядочены по месту, которое они делят.
+ *
+ * Оценки не ранги, поэтому «лучше» здесь — `higher_better` (§4.7/D3), и
+ * альтернатива с наибольшей оценкой занимает первое место. Порядок внутри
+ * группы — по индексу альтернатив, как и всюду: он детерминирует ничью и не несёт
+ * смысла.
+ */
+export function tieGroupsFromScores(
+  scores: readonly number[],
+  direction: RankDirection = 'higher_better',
+): TieGroups {
+  if (scores.length === 0) {
+    throw new SmpcError('пустой вектор оценок: ранжирование из него не выводится');
+  }
+  for (let index = 0; index < scores.length; index += 1) {
+    if (!Number.isFinite(scores[index])) {
+      throw new SmpcError(`оценка альтернативы ${index} не является числом`);
+    }
+  }
+  const order = Array.from({ length: scores.length }, (_, index) => index).sort((a, b) => {
+    const left = scores[a] ?? 0;
+    const right = scores[b] ?? 0;
+    if (left !== right) return direction === 'lower_better' ? left - right : right - left;
+    return a - b;
+  });
+
+  const groups: number[][] = [];
+  let current: number[] = [];
+  let currentScore = scores[order[0] ?? 0] ?? 0;
+  for (const index of order) {
+    const score = scores[index] ?? 0;
+    if (score !== currentScore) {
+      groups.push(current);
+      current = [];
+      currentScore = score;
+    }
+    current.push(index);
+  }
+  if (current.length > 0) groups.push(current);
+  return groups;
+}
+
+/**
+ * Ранговая строка ВТОРОГО канала для `scores`: порядок, который задают оценки
+ * эксперта, приведённый к целым (§4.5). Именно этот вектор замаскируется под
+ * `kind='rank'` и уходит серверу — у него оценок нет, и только отсюда берётся W.
+ *
+ * Инвариант, который обязателен и проверяется сервером: `Σ = n(n+1)/2`.
+ */
+export function inducedRanksFromScores(
+  alternativesCount: number,
+  scores: readonly number[],
+  direction: RankDirection = 'higher_better',
+): number[] {
+  return integerizeTieRanks(alternativesCount, tieGroupsFromScores(scores, direction));
+}
+
+/**
  * §4.6. Принцип Борда: `s_j = Σ_i (n − r_ij) = N·n − R_j`.
  * Применяется только для `ranking` / `ranking_with_ties`.
  */

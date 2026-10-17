@@ -41,8 +41,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-#: Что маскируется: оценка альтернативы либо поправка на неразличимость T_k.
-ShareKind = Literal["value", "tie"]
+#: Что маскируется: оценка альтернативы, ранжировка, выведенная из оценок (для
+#: `scores`), либо поправка на неразличимость T_k.
+ShareKind = Literal["value", "tie", "rank"]
 
 #: Версия протокола в контексте вывода маски — отделяет схемы несовместимо.
 PROTOCOL_FORMAT_VERSION: Final[str] = "smpc-mask-v1"
@@ -162,6 +163,54 @@ def mask_info(lobby_id: int, low_slot: int, high_slot: int, alt_index: int, kind
 
 
 # --------------------------------------------------------------------------- #
+# Ранжировка, выведенная из оценок (для канала рангов типа `scores`)
+# --------------------------------------------------------------------------- #
+
+
+def _largest_remainder(exact: list[float]) -> list[int]:
+    """Largest-Remainder (§4.5): целые ранги с сохранением суммы ``n(n+1)/2``.
+
+    Точный зеркальный близнец ``app.services.aggregation.largest_remainder_ranks``
+    и ``frontend/src/smpc/ranks.ts::largestRemainderIntegerize``. Продублирован
+    здесь намеренно: этот модуль — самостоятельное зеркало браузерного ядра, и
+    импорт серверного кода в него свёл бы «проверку клиента» к проверке сервера.
+    """
+    n = len(exact)
+    base = [int(value // 1) for value in exact]
+    remainder = n * (n + 1) // 2 - sum(base)
+    fractions = sorted(range(n), key=lambda index: (-(exact[index] - base[index]), index))
+    for index in fractions[:remainder]:
+        base[index] += 1
+    return base
+
+
+def induced_ranks(scores: list[int]) -> list[int]:
+    """Порядок, заданный оценками, как целые ранги (``higher_better``).
+
+    Ровно то, что делает браузер перед отправкой канала рангов: равные оценки —
+    это ничья, их точный средний ранг одинаков, а Largest-Remainder возвращает
+    целые ранги, сохраняя ``Σ r_j = n(n+1)/2``. Результат — по индексу
+    альтернативы, как и оценки.
+    """
+    n = len(scores)
+    order = sorted(range(n), key=lambda index: (-scores[index], index))
+    exact = [0.0] * n
+    start = 1
+    position = 0
+    while position < n:
+        end = position
+        while end + 1 < n and scores[order[end + 1]] == scores[order[position]]:
+            end += 1
+        size = end - position + 1
+        rank = start + (size - 1) / 2
+        for member in range(position, end + 1):
+            exact[order[member]] = rank
+        start += size
+        position = end + 1
+    return _largest_remainder(exact)
+
+
+# --------------------------------------------------------------------------- #
 # Вывод и применение масок
 # --------------------------------------------------------------------------- #
 
@@ -276,6 +325,35 @@ def masked_tie(
     )
 
 
+def masked_ranks(
+    *,
+    values: list[int],
+    my_slot: int,
+    ring: list[Expert],
+    all_public_keys: list[str],
+    lobby_id: int,
+) -> list[int]:
+    """Замаскировать ранжировку, выведенную из оценок (тип ``rank``, для `scores`).
+
+    Отдельный ``kind`` гарантирует, что маски канала рангов не совпадут с масками
+    оценок даже при одном ``alt_index``: сервер складывает этот канал в суммы
+    рангов ``R_j`` независимо от сумм оценок.
+    """
+    salt = context_salt(all_public_keys)
+    return [
+        _mask_scalar(
+            value=value,
+            my_slot=my_slot,
+            ring=ring,
+            salt=salt,
+            lobby_id=lobby_id,
+            alt_index=alt_index,
+            kind="rank",
+        )
+        for alt_index, value in enumerate(values)
+    ]
+
+
 __all__ = [
     "MAX_MASK",
     "MAX_SHARES",
@@ -286,9 +364,11 @@ __all__ = [
     "ShareKind",
     "SmpcError",
     "context_salt",
+    "induced_ranks",
     "make_expert",
     "make_ring",
     "mask_info",
+    "masked_ranks",
     "masked_tie",
     "masked_values",
     "pair_mask",

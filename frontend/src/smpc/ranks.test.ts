@@ -12,10 +12,12 @@ import { describe, expect, it } from 'vitest';
 import {
   bordaScores,
   exactRanksByAlternative,
+  inducedRanksFromScores,
   integerizeTieRanks,
   largestRemainderIntegerize,
   midRank,
   orderByTotals,
+  tieGroupsFromScores,
 } from './ranks';
 import { SmpcError } from './splitSecret';
 import { sum, setPartitions, randomPartitions } from './testData';
@@ -203,5 +205,55 @@ describe('orderByTotals — §4.7 / D3', () => {
     const rows = orderByTotals({ '0': 2, '1': 7 }, ['A', 'B'], 'higher_better');
     expect(rows.map((r) => r.index)).toEqual([1, 0]);
     expect(rows.map((r) => r.position)).toEqual([1, 2]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Ранжирование, выведенное из ОЦЕНОК (тип `scores`, второй канал W)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('tieGroupsFromScores — порядок, который задают оценки', () => {
+  it('единодушные убывающие оценки дают три группы по одному', () => {
+    expect(tieGroupsFromScores([10, 5, 1])).toEqual([[0], [1], [2]]);
+  });
+
+  it('равные оценки схлопываются в ничью, порядок внутри — по индексу', () => {
+    // Оценки 5,5,1 → 0 и 1 делят первое-второе места, 2 — третье.
+    expect(tieGroupsFromScores([5, 5, 1])).toEqual([[0, 1], [2]]);
+  });
+
+  it('lower_better переворачивает порядок: меньшее лучше', () => {
+    expect(tieGroupsFromScores([1, 5, 10], 'lower_better')).toEqual([[0], [1], [2]]);
+  });
+
+  it('отвергает пустой и нечисловой вектор', () => {
+    expect(() => tieGroupsFromScores([])).toThrow(SmpcError);
+    expect(() => tieGroupsFromScores([1, Number.NaN])).toThrow(SmpcError);
+  });
+});
+
+describe('inducedRanksFromScores — целые ранги канала W', () => {
+  it('единодушие даёт строгий порядок 1..n', () => {
+    expect(inducedRanksFromScores(3, [10, 5, 1])).toEqual([1, 2, 3]);
+  });
+
+  it('ничья нечётного размера переживает Largest-Remainder', () => {
+    // Три равные верхние оценки делят места 1..3 → средний ранг 2; четвёртая — 4.
+    expect(inducedRanksFromScores(4, [5, 5, 5, 1])).toEqual([2, 2, 2, 4]);
+  });
+
+  it('Σ r = n(n+1)/2 всегда — инвариант, который проверяет сервер', () => {
+    const n = 4;
+    const target = (n * (n + 1)) / 2;
+    for (const scores of [
+      [1, 2, 3, 4],
+      [4, 3, 2, 1],
+      [2, 2, 2, 2],
+      [9, 7, 8, 5],
+    ]) {
+      const ranks = inducedRanksFromScores(n, scores);
+      expect(sum(ranks)).toBe(target);
+      expect(ranks.every((rank) => rank >= 1 && rank <= n)).toBe(true);
+    }
   });
 });

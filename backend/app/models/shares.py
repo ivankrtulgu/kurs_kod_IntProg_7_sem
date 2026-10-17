@@ -26,14 +26,22 @@ class SubmitSharesRequest(BaseModel):
     """One expert's masked row: the whole submission, in a single request.
 
     ``values`` is ``y_i[j]`` for every alternative, already masked. ``t_value`` is
-    the masked tie correction and is present only for ``ranking_with_ties``; the
-    route answers 422 when its presence does not match the voting type.
+    the masked tie correction and is present for ``ranking_with_ties`` and for
+    ``scores`` (whose induced ranking has its own ties); the route answers 422 when
+    its presence does not match the voting type.
+
+    ``rank_values`` is the SECOND masked channel and exists only for ``scores``: the
+    ranking the expert's scores imply, masked with the same pairwise protocol, from
+    which the server derives Kendall W. It is forbidden for every other voting type
+    -- ``ranking*`` already carry their ranking in ``values``, and ``single_choice``
+    has no meaningful induced ranking to send.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     values: list[MaskedValue] = Field(min_length=1, max_length=100)
     t_value: MaskedValue | None = None
+    rank_values: list[MaskedValue] | None = None
 
 
 class SubmitSharesResponse(BaseModel):

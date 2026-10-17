@@ -20,6 +20,13 @@ RANKING_TYPES: Final[frozenset[str]] = frozenset({"ranking", "ranking_with_ties"
 #: ``is_ranking``. Conflating the two is what made the server demand a tie
 #: aggregate from lobbies that have no ties at all.
 TIES_VOTING_TYPE: Final[str] = "ranking_with_ties"
+#: The ONE non-ranking voting type that still reports Kendall W, because its
+#: clients send a SECOND masked channel: the ranking each expert's scores imply.
+#: Deliberately excludes ``single_choice``: with one choice per expert every
+#: induced ranking has the same shape (one alternative first, the rest tied), so
+#: W collapses into a vote-concentration index `(n*H - 1)/(n - 1)` and stops
+#: measuring agreement between orderings. See ``uses_rank_channel``.
+RANK_CHANNEL_VOTING_TYPE: Final[str] = "scores"
 ALL_VOTING_TYPES: Final[tuple[str, ...]] = (
     "ranking",
     "scores",
@@ -89,6 +96,28 @@ def has_ties(voting_type: str) -> bool:
     return voting_type == TIES_VOTING_TYPE
 
 
+def uses_rank_channel(voting_type: str) -> bool:
+    """True only for ``scores``: the one type whose clients send a rank channel.
+
+    ``scores`` produces no ranking the server can order on its own -- it only ever
+    adds up masked score vectors -- so the client derives, from its own scores, the
+    ranking those scores imply and sends it as a second masked channel. Every other
+    type either already carries its ranking in ``values`` (``ranking*``) or has no
+    meaningful induced ranking to send (``single_choice``).
+    """
+    return voting_type == RANK_CHANNEL_VOTING_TYPE
+
+
+def carries_tie_correction(voting_type: str) -> bool:
+    """True when a submitted row carries a masked ``T_k``.
+
+    ``ranking_with_ties`` from its own ranking vector, ``scores`` from the ranking
+    its scores imply. ``ranking`` and ``single_choice`` never do -- for them the
+    stored column is NULL and the correction is exactly zero.
+    """
+    return voting_type == TIES_VOTING_TYPE or uses_rank_channel(voting_type)
+
+
 def direction_for(voting_type: str) -> Direction:
     """D3: ranking types prefer the smaller total, scores/choice the larger one."""
     try:
@@ -98,9 +127,16 @@ def direction_for(voting_type: str) -> Direction:
 
 
 def methods_for(voting_type: str) -> list[Method]:
-    """The aggregation methods that apply to this voting type, in report order."""
+    """The aggregation methods that apply to this voting type, in report order.
+
+    ``scores`` gets Kendall W (from its rank channel) but never Borda: Borda is a
+    function of rank sums, and while a rank channel exists for W, the published
+    ``totals`` for ``scores`` are score sums, which Borda has no meaning over.
+    """
     if is_ranking(voting_type):
         return ["sum", "borda", "kendall_w"]
+    if uses_rank_channel(voting_type):
+        return ["sum", "kendall_w"]
     return ["sum"]
 
 

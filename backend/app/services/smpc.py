@@ -81,6 +81,11 @@ def validate_masked_tie(t_value: object, *, needs_ties: bool) -> int | None:
     refuse to score the lobby at all. Symmetrically, ``null`` is NOT quietly read
     as 0 when ties ARE expected -- that would let a lobby dodge the Kendall W
     correction -- and a non-null correction where none exists is refused too.
+
+    Ties are expected for ``ranking_with_ties`` AND for ``scores``: the latter
+    derives its ranking from its own scores, and equal scores there are genuine
+    ties whose ``T_k`` must reach the same denominator. That is why the guard is
+    the generic ``needs_ties`` and not a literal ``ranking_with_ties`` check.
     """
     if not needs_ties:
         if t_value is not None:
@@ -89,12 +94,37 @@ def validate_masked_tie(t_value: object, *, needs_ties: bool) -> int | None:
             )
         return None
     if t_value is None:
-        raise ShareValidationError("t_value is required for ranking_with_ties")
+        raise ShareValidationError(
+            "t_value is required when the voting type carries a tie correction"
+        )
     if not _is_int(t_value):
         raise ShareValidationError("t_value must be an integer")
     if abs(int(t_value)) > MAX_MASKED_ABS:
         raise ShareValidationError(f"t_value exceeds the ±{MAX_MASKED_ABS} bound")
     return int(t_value)
+
+
+def validate_masked_ranks(
+    rank_values: object, alternatives_count: int, *, needed: bool
+) -> list[int] | None:
+    """Check the masked rank channel that ``scores`` sends for Kendall W.
+
+    Same presence rules as :func:`validate_masked_tie`, for the same reason: the
+    channel is required for ``scores`` and forbidden everywhere else, and ``null``
+    is never quietly read as "no ranks". The vector has the same shape as a value
+    vector -- one masked cell per alternative -- so it reuses
+    :func:`validate_masked_values` rather than duplicating the length/type/bound
+    checks.
+    """
+    if not needed:
+        if rank_values is not None:
+            raise ShareValidationError(
+                "rank_values must be null when the voting type has no rank channel"
+            )
+        return None
+    if rank_values is None:
+        raise ShareValidationError("rank_values is required for scores")
+    return validate_masked_values(rank_values, alternatives_count)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +133,8 @@ class MaskedVote:
 
     values: list[int]
     t_value: int | None
+    #: The masked induced ranking, present only for ``scores``; ``None`` otherwise.
+    rank_values: list[int] | None
 
 
 def stage_masked_vote(
@@ -111,11 +143,16 @@ def stage_masked_vote(
     *,
     alternatives_count: int,
     needs_ties: bool,
+    rank_values: object = None,
+    needs_rank_channel: bool = False,
 ) -> MaskedVote:
     """Validate a whole submission and return it in canonical form."""
     return MaskedVote(
         values=validate_masked_values(values, alternatives_count),
         t_value=validate_masked_tie(t_value, needs_ties=needs_ties),
+        rank_values=validate_masked_ranks(
+            rank_values, alternatives_count, needed=needs_rank_channel
+        ),
     )
 
 
@@ -175,6 +212,33 @@ def sum_masked_ties(values: Iterable[object], *, needs_ties: bool) -> int:
     return total
 
 
+def sum_masked_ranks(
+    rows: Iterable[object], alternatives_count: int, *, needs_rank_channel: bool
+) -> list[int]:
+    """``R_j = sum_i rank_i[j]`` from the masked rank channel, with cancellation.
+
+    Same presence rules as :func:`validate_masked_ranks`, restated for the read
+    path: a hand-edited row must not be able to slip a missing rank channel into a
+    ``scores`` lobby's Kendall W, nor a phantom one into a lobby that has none.
+    """
+    if not needs_rank_channel:
+        for position, row in enumerate(rows):
+            if row is not None:
+                raise ShareValidationError(
+                    f"rank_values[{position}] must be null when the voting type "
+                    "has no rank channel"
+                )
+        return [0] * alternatives_count
+    totals = [0] * alternatives_count
+    for position, row in enumerate(rows):
+        if row is None:
+            raise ShareValidationError(f"rank_values[{position}] is null")
+        values = json_int_list(row, alternatives_count, f"rank_values[{position}]")
+        for index, value in enumerate(values):
+            totals[index] += value
+    return totals
+
+
 def json_int_list(raw: object, expected_length: int, label: str) -> list[int]:
     """Re-read a JSONB array of integers, rejecting anything else.
 
@@ -202,8 +266,10 @@ __all__ = [
     "ShareValidationError",
     "json_int_list",
     "stage_masked_vote",
+    "sum_masked_ranks",
     "sum_masked_ties",
     "sum_masked_values",
+    "validate_masked_ranks",
     "validate_masked_tie",
     "validate_masked_values",
 ]

@@ -38,7 +38,7 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
   const navigate = useNavigate();
   const lobbyId = lobby.id;
   const token = useAuthStore((state) => state.token);
-  const withTies = lobby.voting_type === 'ranking_with_ties';
+  const votingType = lobby.voting_type;
 
   const live = useWebSocket(lobbyId, token);
   const peers = usePeers(lobbyId, true);
@@ -113,7 +113,7 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
     return useExpertSession.getState().sealOnce(lobbyId, async () => {
       const built = await sealVote({
         draft,
-        withTies,
+        votingType,
         mySlot,
         peers: roster,
         allPublicKeys,
@@ -132,7 +132,7 @@ export function VoteShell({ lobby }: { lobby: LobbyDetail }): JSX.Element {
       const remembered = useExpertSession.getState().peekSealed(lobbyId);
       const sealedVote = remembered === undefined ? await sealNow() : remembered;
       if (sealedVote === null) return;
-      const response = await submitShares(lobbyId, phaseOneBody(sealedVote, withTies));
+      const response = await submitShares(lobbyId, phaseOneBody(sealedVote, votingType));
       setUploadedAt(Date.now());
       if (response.status === 'completed') setCompletedLocally(true);
       // Оценка больше не «черновик», а принятая запись: удаляем, чтобы вернувшийся

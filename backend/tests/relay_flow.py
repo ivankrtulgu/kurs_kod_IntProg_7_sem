@@ -27,7 +27,9 @@ import httpx
 
 from smpc_client import (
     Expert,
+    induced_ranks,
     make_ring,
+    masked_ranks,
     masked_tie,
     masked_values,
     public_key_set,
@@ -39,17 +41,27 @@ from smpc_client import (
 DEFAULT_ALTERNATIVES = ["A", "B", "C"]
 
 
+def _tie_correction_of(ranks: list[int]) -> int:
+    """``T_k = Σ (t³ − t)`` (§4.3) по вектору рангов — то же, что шлёт фронтенд."""
+    buckets: dict[int, int] = {}
+    for rank in ranks:
+        buckets[rank] = buckets.get(rank, 0) + 1
+    return sum(size**3 - size for size in buckets.values())
+
+
 @dataclass(slots=True)
 class SealedVote:
     """Что эксперт отправляет в единственном запросе: замаскированный вектор.
 
     Аналог `SealedVote` во фронтенде. Незамаскированные значения остаются только
-    здесь, у теста; на сервер уходит ровно `masked_values` + `masked_tie`.
+    здесь, у теста; на сервер уходит ровно `masked_values` + `masked_tie`
+    (+ `masked_ranks` для `scores`).
     """
 
     expert: Expert
     masked_values: list[int]
     masked_tie: int | None
+    masked_ranks: list[int] | None = None
 
 
 @dataclass(slots=True)
@@ -67,6 +79,8 @@ class SessionArtifacts:
     tie_sum: int
     results: dict[str, object]
     sealed: list[SealedVote] = field(default_factory=list)
+    #: Зашумлённый канал рангов (только `scores`): `[]` для остальных типов.
+    masked_rank_rows: list[list[int]] = field(default_factory=list)
 
 
 class RelaySession:
@@ -202,8 +216,9 @@ class RelaySession:
 
         Отделено от отправки, потому что тесты барьеров должны ПОСЛАТЬ тело, зная
         заранее, что сервер его отвергнет, и проверить код отказа — утверждать 200
-        здесь нельзя. `tie_correction` включается в тело только для
-        `ranking_with_ties`: для остальных типов `t_value` запрещён.
+        здесь нельзя. `tie_correction` используется только для
+        `ranking_with_ties`; для `scores` поправка и канал рангов выводятся из
+        самих оценок ровно так, как это делает браузер.
         """
         all_public_keys = public_key_set(self.ring)
         masked = masked_values(
@@ -225,6 +240,29 @@ class RelaySession:
             )
             state.masked_tie = tie
             body["t_value"] = tie
+        elif self.voting_type == "scores":
+            # Второй канал: порядок, выведенный из оценок, и его T_k. Браузер шлёт
+            # то же самое, поэтому тест проверяет настоящий протокол `scores`, а не
+            # облегчённую версию.
+            ranks = induced_ranks(values)
+            tie = masked_tie(
+                value=_tie_correction_of(ranks),
+                my_slot=expert.slot,
+                ring=self.ring,
+                all_public_keys=all_public_keys,
+                lobby_id=self.lobby_id,
+            )
+            masked_r = masked_ranks(
+                values=ranks,
+                my_slot=expert.slot,
+                ring=self.ring,
+                all_public_keys=all_public_keys,
+                lobby_id=self.lobby_id,
+            )
+            state.masked_tie = tie
+            state.masked_ranks = masked_r
+            body["t_value"] = tie
+            body["rank_values"] = masked_r
         return body, state
 
     async def post_shares(
@@ -290,6 +328,9 @@ class RelaySession:
             tie_sum=int(results["tie_correction_sum"]),
             results=results,
             sealed=sealed,
+            masked_rank_rows=[
+                list(state.masked_ranks) for state in sealed if state.masked_ranks is not None
+            ],
         )
 
 

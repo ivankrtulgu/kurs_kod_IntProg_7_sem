@@ -146,7 +146,7 @@ async function runFinish(lobbyId: number, ctx: FinishContext): Promise<FinishOut
     alternatives: lobby.alternatives,
     publicKeys: peers.map((peer) => peer.publicKey ?? ''),
   });
-  const withTies = lobby.voting_type === 'ranking_with_ties';
+  const votingType = lobby.voting_type;
 
   const sealed =
     storedSealed ??
@@ -154,7 +154,7 @@ async function runFinish(lobbyId: number, ctx: FinishContext): Promise<FinishOut
       if (draft === undefined) throw new Error('нечего замаскировать: черновик и строка отсутствуют');
       const built = await sealVote({
         draft,
-        withTies,
+        votingType,
         mySlot: fetched.my_slot,
         peers,
         allPublicKeys,
@@ -165,7 +165,7 @@ async function runFinish(lobbyId: number, ctx: FinishContext): Promise<FinishOut
 
   // Повтор безвреден: 409 значит «эта же строка уже принята».
   try {
-    await submitShares(lobbyId, phaseOneBody(sealed, withTies), ctx.auth);
+    await submitShares(lobbyId, phaseOneBody(sealed, votingType), ctx.auth);
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 409) return 'error';
   }

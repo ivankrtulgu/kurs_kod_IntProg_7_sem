@@ -28,9 +28,9 @@
  * раньше привязывала шифротекст: `lobby_id`, дайджест альтернатив, дайджест
  * состава, **упорядоченная** пара слотов, индекс альтернативы и вид данных. Слоты
  * пары всегда подаются как `min`/`max`, поэтому обе стороны считают одинаковые
- * байты; сравнение слотов решает только знак. `kind='value'` для оценок и
- * `kind='tie'` для `T_k` дают разные маски даже при одном `altIndex`, поэтому
- * поправка на неразличимость не смешивается с оценками.
+ * байты; сравнение слотов решает только знак. `kind='value'` для оценок,
+ * `kind='tie'` для `T_k` и `kind='rank'` для второго канала дают разные маски даже
+ * при одном `altIndex`, поэтому поправка и ранги не смешиваются с оценками.
  *
  * `splitSecret` и `SmpcError` живут в `splitSecret.ts` — оттуда же их берут
  * `ranks.ts` и `tieCorrection.ts`. `SmpcError` переэкспортируется, чтобы
@@ -65,11 +65,17 @@ export interface BuildMaskedVoteParams {
   /** Вектор оценок эксперта по индексу альтернативы: ранги, баллы или `0/1`. */
   values: readonly number[];
   /**
-   * Поправка `T_k` для `ranking_with_ties`, иначе `null`. `null` — это «тип
-   * голосования не подразумевает поправку», а не «ноль»: при `null` маски
+   * Поправка `T_k` для `ranking_with_ties` и `scores`, иначе `null`. `null` — это
+   * «тип голосования не подразумевает поправку», а не «ноль»: при `null` маски
    * поправки не выводятся вовсе, и сервер получит `t_value = null`.
    */
   tieValue: number | null;
+  /**
+   * Ранговая строка второго канала для `scores`, иначе `null`. Ровно `values`,
+   * но с `kind='rank'`: серверу порядок оценок неизвестен, и лишь этот вектор
+   * даёт ему W. `null` — «канал не нужен», а не «рангов нет».
+   */
+  rankValues: readonly number[] | null;
   mySlot: number;
   peers: readonly PeerSlot[];
   myPrivateKey: CryptoKey;
@@ -86,6 +92,8 @@ export interface BuiltMaskedVote {
   maskedValues: number[];
   /** `y_{i,T}` — поправка плюс маски, либо `null` для нетайных типов. */
   maskedTie: number | null;
+  /** `y_{i,rank}` — ранги второго канала плюс маски, либо `null` для не-`scores`. */
+  maskedRanks: number[] | null;
 }
 
 function peerPublicKey(peer: PeerSlot): string {
@@ -161,6 +169,13 @@ export async function buildMaskedVote(
     maskedTie = assertSafe(params.tieValue, 'поправка на неразличимость');
   }
 
+  const maskedRanks: number[] | null =
+    params.rankValues === null
+      ? null
+      : params.rankValues.map((value, index) =>
+          assertSafe(value, `ранг альтернативы ${index} во втором канале`),
+        );
+
   for (const peer of peers) {
     if (peer.slotIndex === params.mySlot) continue;
     const publicKey = peerPublicKey(peer);
@@ -197,6 +212,22 @@ export async function buildMaskedVote(
       });
       maskedTie += sign * tieMask;
     }
+
+    if (maskedRanks !== null) {
+      for (let altIndex = 0; altIndex < maskedRanks.length; altIndex += 1) {
+        const rankMask = await derivePairMask({
+          myPrivateKey: params.myPrivateKey,
+          peerPublicKey: publicKey,
+          context: shareContext(vote, {
+            senderSlot: lowSlot,
+            recipientSlot: highSlot,
+            altIndex,
+            kind: 'rank',
+          }),
+        });
+        maskedRanks[altIndex] = (maskedRanks[altIndex] ?? 0) + sign * rankMask;
+      }
+    }
   }
 
   for (let index = 0; index < maskedValues.length; index += 1) {
@@ -205,5 +236,10 @@ export async function buildMaskedVote(
   if (maskedTie !== null) {
     assertSafe(maskedTie, 'замаскированная поправка');
   }
-  return { maskedValues, maskedTie };
+  if (maskedRanks !== null) {
+    for (let index = 0; index < maskedRanks.length; index += 1) {
+      assertSafe(maskedRanks[index] ?? 0, `замаскированный ранг ${index}`);
+    }
+  }
+  return { maskedValues, maskedTie, maskedRanks };
 }
