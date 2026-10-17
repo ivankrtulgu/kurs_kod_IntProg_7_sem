@@ -240,9 +240,8 @@ export function InvitationList({ lobby }: { lobby: LobbyDetail }): JSX.Element {
               </button>
             </div>
             <p className="hint" id="invite-open-hint">
-              Такую ссылку может открыть любой зарегистрированный. Им можно
-              поделиться в общем чате — кто откроет, тот и участвует.
-              {slotsLeft > 0 ? ` Осталось мест: ${slotsLeft}.` : ' Мест больше нет.'}
+              Такую ссылку может открыть любой зарегистрированный.
+              {slotsLeft > 0 ? ` Осталось мест: ${slotsLeft}.` : ''}
             </p>
           </div>
 

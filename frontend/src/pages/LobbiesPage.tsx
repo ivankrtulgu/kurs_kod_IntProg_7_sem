@@ -83,8 +83,10 @@ export function LobbiesPage(): JSX.Element {
   // Приглашение, ещё не принятое: токен есть, значит ссылку можно открыть самому.
   // Раньше такие лобби не попадали в ответ вообще, и приглашённый видел пустой
   // список, а при попытке открыть лобби — отказ «только владелец или участник».
+  // Владелец тоже попадает сюда, если пригласил сам себя: иначе слот есть, а
+  // принять приглашение нечем.
   const pending = lobbies.filter(
-    (lobby) => !lobby.is_owner && !lobby.joined && lobby.invite_token !== null,
+    (lobby) => !lobby.joined && lobby.invite_token !== null,
   );
   const joined = lobbies.filter(
     (lobby) => !lobby.is_owner && !pending.includes(lobby),

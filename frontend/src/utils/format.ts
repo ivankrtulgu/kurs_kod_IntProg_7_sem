@@ -75,17 +75,8 @@ const DIRECTION_LABELS: Record<Direction, string> = {
   higher_better: 'Больше — лучше',
 };
 
-const DIRECTION_METRICS: Record<Direction, string> = {
-  lower_better: 'сумма рангов',
-  higher_better: 'сумма оценок',
-};
-
 export function directionLabel(direction: Direction): string {
   return DIRECTION_LABELS[direction];
-}
-
-export function directionMetric(direction: Direction): string {
-  return DIRECTION_METRICS[direction];
 }
 
 const STATUS_LABELS: Record<LobbyStatus, string> = {
@@ -98,13 +89,33 @@ export function statusLabel(status: LobbyStatus): string {
 }
 
 const METHOD_LABELS: Record<string, string> = {
-  sum: 'Сумма оценок',
+  sum: 'Сумма',
   borda: 'Баллы по местам',
-  kendall_w: 'Согласованность оценок',
+  kendall_w: 'Согласованность',
 };
 
 export function methodLabel(method: string): string {
   return METHOD_LABELS[method] ?? method;
+}
+
+/**
+ * Одна строка-пояснение под каждым методом.
+ *
+ * Названия здесь не повторяют пояснение, а дополняют его: раньше «Сумма оценок»
+ * стояло и для ранжирования, где на деле суммируются места, — имя подсказывало
+ * одно, а текст-подсказка — другое.
+ */
+const DIRECTION_METRIC_SUMMARY: Record<Direction, string> = {
+  lower_better: 'суммируются места каждого эксперта',
+  higher_better: 'суммируются оценки каждого эксперта',
+};
+
+export function methodNote(method: string, direction: Direction): string {
+  if (method === 'sum') {
+    return `${DIRECTION_METRIC_SUMMARY[direction]}; ${directionLabel(direction).toLowerCase()}`;
+  }
+  if (method === 'borda') return 'места превращаются в баллы; больше — лучше';
+  return 'насколько эксперты согласны между собой; 1 — полное совпадение';
 }
 
 const AUDIT_LABELS: Record<string, string> = {
@@ -113,6 +124,7 @@ const AUDIT_LABELS: Record<string, string> = {
   create_lobby: 'Создание лобби',
   invite: 'Приглашение эксперта',
   join: 'Вход в лобби по токену',
+  publish_key: 'Публикация ключа',
   submit_shares: 'Отправка долей',
 };
 

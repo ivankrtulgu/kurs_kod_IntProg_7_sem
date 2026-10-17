@@ -1,11 +1,10 @@
 import type { ResultRow, Results } from '../../types';
 import {
   asPercent,
-  directionLabel,
-  directionMetric,
   formatNumber,
   formatNullable,
   methodLabel,
+  methodNote,
   pluralNamed,
 } from '../../utils/format';
 
@@ -33,10 +32,7 @@ export function ResultsTable({ results }: { results: Results }): JSX.Element {
             const ratio = span === 0 ? 1 : 1 - Math.abs(row.total - (best ?? 0)) / span;
             return (
               <tr key={row.index} className={row.position === 1 ? 'is-top' : undefined}>
-                <td className="num">
-                  {row.position}
-                  {row.position === 1 ? <span className="stamp stamp--top">лучшая</span> : null}
-                </td>
+                <td className="num">{row.position}</td>
                 <td>{row.name}</td>
                 <td className="num">
                   {formatNumber(row.total)}
@@ -59,31 +55,24 @@ export function ResultsTable({ results }: { results: Results }): JSX.Element {
   );
 }
 
-function methodNote(method: string, results: Results): string {
-  if (method === 'sum') return `базовый способ: ${directionMetric(results.direction)}`;
-  if (method === 'borda') return 'ранжирование: больше баллов — лучше';
-  return 'насколько оценки экспертов совпадают, с учётом ничьих';
-}
-
 /** §5.4 `methods` — какие формулы реально применились к этой сессии. */
 export function MethodsPanel({ results }: { results: Results }): JSX.Element {
   return (
     <div className="card card--sunk stack stack--tight">
-      <span className="caps">методы расчёта</span>
+      <span className="caps">как считался итог</span>
       <ul className="method-list">
         {results.methods.map((method) => (
           <li key={method} className="method">
             <span className="method__name">{methodLabel(method)}</span>
-            <span className="method__note hint">{methodNote(method, results)}</span>
+            <span className="method__note hint">{methodNote(method, results.direction)}</span>
           </li>
         ))}
       </ul>
       <p className="hint">
-        Направление «лучше» — <strong>{directionLabel(results.direction)}</strong>. Участников:{' '}
-        {pluralNamed(results.participant_count, 'эксперт')}.
+        Участников: {pluralNamed(results.participant_count, 'эксперт')}.
         {results.tie_correction_sum !== null && results.tie_correction_sum > 0
-          ? ' Ничьи повлияли на подсчёт согласованности.'
-          : ' Ничьих не зафиксировано.'}
+          ? ' Ничьи учтены при подсчёте согласованности.'
+          : ''}
       </p>
     </div>
   );

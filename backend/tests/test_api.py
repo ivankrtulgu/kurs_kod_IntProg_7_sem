@@ -42,6 +42,7 @@ async def session(
     alternatives: list[str] | None = None,
     extra_invitees: int = 0,
     only_join: int | None = None,
+    owner_slot: int | None = None,
 ) -> RelaySession:
     """Готовое лобби с вошедшими экспертами, но ещё без опубликованных ключей."""
     relay = RelaySession(client, unique)
@@ -51,6 +52,7 @@ async def session(
         experts_required=experts_required,
         extra_invitees=extra_invitees,
         only_join=only_join,
+        owner_slot=owner_slot,
     )
     return relay
 
@@ -260,6 +262,53 @@ async def test_a_non_participant_cannot_submit_anything(
         f"/lobbies/{relay.lobby_id}/submit-shares", json=body, headers=stranger_headers
     )
     assert response.status_code in (403, 404)
+
+
+# --------------------------------------------------------------------------- #
+# Владелец как участник собственного голосования
+# --------------------------------------------------------------------------- #
+
+
+async def test_the_owner_can_vote_in_their_own_lobby(
+    client: httpx.AsyncClient, unique: str, clean_database: None
+) -> None:
+    """Пригласив сам себя, владелец голосует наравне с остальными.
+
+    Запрет «владелец не голосует» не имел отношения к защите: протокол обращается
+    с владельцем как с любым слотом — своя пара ключей, своя замаскированная строка.
+    Тест прогоняет его через фазы 0/1 и требует, чтобы его строка сократилась в
+    общий итог вместе с чужими: в базе при этом по-прежнему только шум.
+    """
+    relay = await session(client, unique, owner_slot=0)
+    values = [[1, 2, 3], [2, 3, 1], [3, 1, 2]]
+    artifacts = await relay.run(values)
+
+    expected = _column_sums(values)
+    assert artifacts.totals == expected == [6, 6, 6]
+    assert list(artifacts.masked_rows[0]) != values[0], "строка владельца тоже замаскирована"
+
+
+async def test_an_owner_who_did_not_self_invite_cannot_submit(
+    client: httpx.AsyncClient, unique: str, clean_database: None
+) -> None:
+    """Владельца не пропускают по праву владения: без слота отправлять нечего."""
+    relay = await session(client, unique)
+    await relay.publish_keys()
+    body, _ = await relay.masked_body(relay.ring[0], [1, 2, 3])
+    response = await client.post(
+        f"/lobbies/{relay.lobby_id}/submit-shares", json=body, headers=relay.owner_headers
+    )
+    assert response.status_code == 403
+
+
+async def test_an_owner_with_an_unaccepted_invite_cannot_submit(
+    client: httpx.AsyncClient, unique: str, clean_database: None
+) -> None:
+    """Слот ещё принадлежит приглашению, а не человеку: пока не принято — 403."""
+    relay = await session(client, unique, owner_slot=2, only_join=2)
+    body, _ = await relay.masked_body(relay.ring[2], [1, 2, 3])
+    response = await relay.post_shares(relay.ring[2], body)
+    assert response.status_code == 403
 
 
 # --------------------------------------------------------------------------- #

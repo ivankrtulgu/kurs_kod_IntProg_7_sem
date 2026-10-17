@@ -93,6 +93,7 @@ class RelaySession:
         experts_required: int = 3,
         extra_invitees: int = 0,
         only_join: int | None = None,
+        owner_slot: int | None = None,
         **lobby_options: object,
     ) -> None:
         """Создать лобби, зарегистрировать экспертов и раздать одноразовые токены.
@@ -101,6 +102,12 @@ class RelaySession:
         которому владелец недодал слотов: `experts_required` больше числа вошедших,
         и состав не закроется НИКОГДА — это отдельный отказ сервера, и его нужно уметь
         показать, а не только подразумевать счастливым сценарием.
+
+        `owner_slot` отдаёт один слот владельцу лобби: владелец вправе голосовать в
+        собственном голосовании, пригласив сам себя, и тогда он занимает слот ровно
+        как любой эксперт. Для этого его ник становится одним из `invited`, и весь
+        дальнейший сценарий (join, публикация ключа, маскирование) не отличает его
+        от остальных.
         """
         from invitation_support import account
 
@@ -117,6 +124,8 @@ class RelaySession:
         account_names = [f"x{self._unique}x{slot}" for slot in range(experts_required)]
 
         self.owner_headers, _ = await account(self._client, f"own{self._unique}")
+        if owner_slot is not None:
+            account_names[owner_slot] = f"own{self._unique}"
         invited = list(account_names)
         standby = [f"spare{self._unique}x{index}" for index in range(extra_invitees)]
         for username in [*invited, *standby]:

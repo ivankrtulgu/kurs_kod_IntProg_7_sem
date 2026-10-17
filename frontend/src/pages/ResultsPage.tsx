@@ -88,7 +88,9 @@ export function ResultsPage(): JSX.Element {
       </header>
 
       <div className="grid-2">
-        <ConcordanceCard w={results.concordance_w} />
+        {results.methods.includes('kendall_w') ? (
+          <ConcordanceCard w={results.concordance_w} />
+        ) : null}
         <MethodsPanel results={results} />
       </div>
 

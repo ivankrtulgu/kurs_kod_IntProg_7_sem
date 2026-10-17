@@ -90,13 +90,18 @@ export function LobbyDetails({ lobby }: { lobby: LobbyDetail }): JSX.Element {
   const submitted = lobby.submitted_count;
   const ratio = progressRatio(submitted, Math.max(lobby.experts_required, submitted));
 
-  // Владелец не является участником (§5.2), поэтому голосовать не может.
-  const canVote = !isOwner && !lobby.has_voted && !isCompleted;
-  const voteNote = isOwner
-    ? 'Вы владелец сессии. Оценки подают приглашённые эксперты — вы видите итог, но не голосуете.'
-    : lobby.has_voted
-      ? 'Ваша оценка уже принята. Изменить её нельзя — так оценки остаются конфиденциальными.'
-      : null;
+  // Владелец голосует наравне с остальными, но только если пригласил сам себя и
+  // принял приглашение — тогда у него есть слот, как у любого другого эксперта.
+  const canVote = lobby.joined && !lobby.has_voted && !isCompleted;
+  const voteNote = lobby.has_voted
+    ? 'Ваша оценка уже принята. Изменить её нельзя — так оценки остаются конфиденциальными.'
+    : lobby.joined || isCompleted
+      ? null
+      : lobby.my_slot !== null
+        ? 'Приглашение ещё не принято — примите его, чтобы голосовать.'
+        : isOwner
+          ? 'Вы владелец сессии. Пригласите себя в списке приглашений, чтобы голосовать.'
+          : null;
 
   return (
     <div className="stack reveal">

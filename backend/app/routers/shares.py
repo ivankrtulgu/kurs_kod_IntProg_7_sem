@@ -107,7 +107,7 @@ async def _require_my_slot(
     the invitation token was redeemed, never from a request field. A slot decides
     which row a submission is filed under, so a client able to name its own slot
     could overwrite or impersonate another expert. ``require_participant`` has
-    already proved the caller is a joined non-owner participant; this narrows that
+    already proved the caller is a joined participant; this narrows that
     to "and holds a slot at all", which is exactly what a standby invitee (NULL
     slot) is not.
     """

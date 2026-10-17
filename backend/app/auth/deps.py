@@ -37,11 +37,23 @@ class CurrentUser:
 
 @dataclass(frozen=True, slots=True)
 class LobbyAccess:
-    """A lobby the caller is allowed to touch, plus the caller's role in it."""
+    """A lobby the caller is allowed to touch, plus the caller's role in it.
+
+    ``is_participant`` folds owner and participant together because most routes
+    only need "may this caller see/vote", and the owner always may. ``has_joined``
+    keeps the one distinction ``is_participant`` cannot express: the owner counts
+    as a participant even before joining, but the protocol's keyed phases (publish
+    a public key, submit masked shares) require an actual redeemed slot, which only
+    a joined participant has. See ``require_participant``.
+    """
 
     lobby: asyncpg.Record
     is_owner: bool
     is_participant: bool
+    #: A redeemed (``token_used``) roster row for the caller — an actual slot holder.
+    #: Distinct from ``is_participant`` so the owner's unconditional viewer rights do
+    #: not accidentally unlock the keyed phases before they hold a slot.
+    has_joined: bool
 
 
 _USER_SQL = "SELECT id, username, role, created_at FROM users WHERE id = $1"
@@ -124,6 +136,7 @@ async def load_lobby_access(lobby_id: int, user: CurrentUser) -> LobbyAccess:
         lobby=lobby,
         is_owner=is_owner,
         is_participant=is_owner or participation is not None,
+        has_joined=participation is not None,
     )
 
 
@@ -158,17 +171,19 @@ async def require_participant(
     lobby_id: int,
     user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> LobbyAccess:
-    """Joined participant only -- the owner cannot vote in their own lobby."""
+    """A joined slot holder -- owner or not. The owner may vote in their own lobby.
+
+    Gated on ``has_joined`` (a redeemed roster row) rather than on ``is_owner``: the
+    owner is not waved through, but a self-invited owner is treated exactly like any
+    other expert. That keeps the protocol symmetric -- the owner gets a slot, a key
+    pair and a masked row like everyone else -- while still refusing an owner who
+    never joined, because such a caller has no slot for its row to be filed under.
+    """
     access = await load_lobby_access(lobby_id, user)
-    if not access.is_participant:
+    if not access.has_joined:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="only a joined participant may perform this action",
-        )
-    if access.is_owner:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="the lobby owner cannot submit shares",
         )
     return access
 

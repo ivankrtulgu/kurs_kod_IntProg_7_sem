@@ -12,6 +12,7 @@ export function Nav(): JSX.Element {
       {token !== null ? (
         <>
           <NavLink
+            end
             to="/lobbies"
             className={({ isActive }) => `nav__link${isActive ? ' is-active' : ''}`}
           >

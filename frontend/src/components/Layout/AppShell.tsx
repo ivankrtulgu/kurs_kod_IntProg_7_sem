@@ -40,16 +40,6 @@ export function AppShell(): JSX.Element {
       <main className="shell__main">
         <Outlet />
       </main>
-
-      <footer className="shell__foot">
-        <div className="shell__foot-inner">
-          <span>
-            Сервер не видит ваших оценок: он получает только нечитаемые части и
-            считает общую сумму.
-          </span>
-          <span className="mono xs">считается в браузере</span>
-        </div>
-      </footer>
     </div>
   );
 }

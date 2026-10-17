@@ -24,9 +24,7 @@ export function AuditLog({ lobbyId }: { lobbyId: number }): JSX.Element | null {
     <section className="card stack">
       <div className="card__head">
         <h3>Аудит-лог</h3>
-        <span className="caps">
-          только владелец{data !== null ? ` · ${pluralNamed(data.length, 'запись')}` : ''}
-        </span>
+        {data !== null ? <span className="caps">{pluralNamed(data.length, 'запись')}</span> : null}
       </div>
 
       {data === null ? (
