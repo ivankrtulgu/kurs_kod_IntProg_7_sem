@@ -98,9 +98,6 @@ export function LobbiesPage(): JSX.Element {
         <div>
           <p className="page-head__eyebrow">ваши сессии</p>
           <h1>Мои лобби</h1>
-          <p className="lede" style={{ marginTop: 'var(--s-2)' }}>
-            Разделено на те, где вы владелец, и те, куда вас пригласили.
-          </p>
         </div>
         <Link to="/lobbies/new" className="btn btn--primary">
           Создать лобби

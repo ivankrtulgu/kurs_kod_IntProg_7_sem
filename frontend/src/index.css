@@ -460,6 +460,27 @@ kbd,
 
 .hint--error { color: var(--danger); }
 
+.field > label.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: var(--t-base);
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.check input {
+  flex: none;
+  margin: 0;
+  width: 1.05rem;
+  height: 1.05rem;
+  accent-color: var(--wax);
+  cursor: pointer;
+}
+
 /* Значки и метки */
 
 .badge {
@@ -1211,108 +1232,104 @@ kbd,
   font-size: var(--t-md);
 }
 
-/* Drag-and-drop: ранжирование с ничьями */
+/* Drag-and-drop: ранжирование с ничьями.
+   Строка = место; слева номер места, в центре чипы-альтернативы, справа —
+   бейдж «ничья», разрыв «⤫» и стрелки на ОДНОЙ линии с текстом. Склейка —
+   перетаскиванием чипа на другую строку (группа любого размера). */
 
-.tie {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-3);
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
-
-.tie__group {
-  border: 1px solid var(--rule);
-  border-radius: var(--r-2);
-  background: var(--surface-raised);
-  overflow: hidden;
-  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
-}
-
-.tie__group.is-dragging { opacity: 0.45; }
-
-.tie__group.drop-before { box-shadow: inset 0 3px 0 var(--indigo); }
-.tie__group.drop-after { box-shadow: inset 0 -3px 0 var(--indigo); }
-.tie__group.drop-into {
-  border-color: var(--indigo);
-  background: var(--indigo-wash);
-  box-shadow: inset 0 0 0 1px var(--indigo);
-}
-
-.tie__head {
+.tie-row {
   display: flex;
   align-items: center;
   gap: var(--s-3);
   padding: var(--s-2) var(--s-3);
-  border-bottom: 1px solid var(--rule-soft);
-  background: var(--surface-sunk);
+  border: 1.5px solid var(--rule);
+  border-radius: var(--r-2);
+  background: var(--surface-raised);
   cursor: grab;
+  transition:
+    border-color 140ms var(--ease),
+    background-color 140ms var(--ease),
+    transform 140ms var(--ease),
+    box-shadow 140ms var(--ease);
 }
 
-.tie__head:active { cursor: grabbing; }
+.tie-row:active { cursor: grabbing; }
 
-.tie__label {
-  display: flex;
-  align-items: baseline;
-  gap: var(--s-2);
-  min-width: 0;
-  flex: 1;
+.tie-row.is-dragging {
+  opacity: 0.42;
+  border-style: dashed;
 }
 
-.tie__place {
+.tie-row--tied {
+  border-color: color-mix(in srgb, var(--wax) 55%, var(--rule));
+  background: var(--wax-wash);
+}
+
+.tie-row--tied .tie-row__place {
+  color: var(--wax);
+}
+
+.tie-row.is-over {
+  border-color: var(--indigo);
+  background: var(--indigo-wash);
+  transform: translateX(3px);
+  box-shadow: inset 3px 0 0 var(--indigo);
+}
+
+.tie-row__place {
   font-family: var(--font-mono);
   font-size: var(--t-sm);
   font-weight: 600;
   color: var(--ink-2);
+  min-width: 2.6rem;
+  text-align: center;
   flex: 0 0 auto;
 }
 
-.tie__name {
-  font-size: var(--t-sm);
-  color: var(--ink-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tie__tools { display: flex; gap: var(--s-1); flex: 0 0 auto; }
-
-.tie__chips {
+.tie-row__body {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-2);
-  padding: var(--s-3);
-  margin: 0;
-  list-style: none;
-  min-height: 3rem;
+  align-items: center;
+  gap: var(--s-1);
+  flex: 1;
+  min-width: 0;
 }
 
-.tie__chips--empty::after {
-  content: 'Перетащите альтернативу сюда, чтобы объединить';
-  font-size: var(--t-xs);
-  color: var(--ink-4);
-  align-self: center;
+.tie-row__tools {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  flex: 0 0 auto;
 }
 
 .chip {
   display: inline-flex;
   align-items: center;
   gap: var(--s-2);
-  padding: 0.3rem 0.4rem 0.3rem 0.6rem;
+  padding: 0.3rem 0.5rem;
   border: 1px solid var(--rule-strong);
   border-radius: var(--r-pill);
   background: var(--surface);
   font-size: var(--t-sm);
+  color: var(--ink);
   cursor: grab;
-  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), opacity 140ms var(--ease);
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), opacity 140ms var(--ease), box-shadow 140ms var(--ease);
 }
 
 .chip:active { cursor: grabbing; }
 .chip.is-dragging { opacity: 0.4; }
-.chip.is-over { border-color: var(--indigo); background: var(--indigo-wash); }
 
-.chip__name { font-weight: 500; }
+.chip--on {
+  border-color: var(--indigo);
+  background: var(--indigo-wash);
+  box-shadow: inset 0 0 0 1px var(--indigo);
+}
+
+.chip__num {
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  color: var(--ink-4);
+}
 
 .tie__mark {
   font-family: var(--font-mono);
@@ -1393,24 +1410,65 @@ input[type='range']:focus-visible { outline: 2px solid var(--indigo); outline-of
 
 .choice {
   display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.choice__item {
+  position: relative;
+  display: flex;
   align-items: center;
   gap: var(--s-3);
-  padding: var(--s-3);
+  padding: 0.7rem var(--s-4);
   border: 1px solid var(--rule);
   border-radius: var(--r-2);
   background: var(--surface-raised);
   cursor: pointer;
-  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+  transition: border-color 150ms var(--ease), background-color 150ms var(--ease),
+    box-shadow 150ms var(--ease);
 }
 
-.choice:hover { border-color: var(--rule-strong); }
+.choice__item:hover { border-color: var(--rule-strong); }
 
-.choice:has(input:checked) {
-  border-color: var(--indigo);
-  background: var(--indigo-wash);
+.choice__item input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
 }
 
-.choice input { accent-color: var(--indigo); width: 1.05rem; height: 1.05rem; }
+.choice__mark {
+  flex: 0 0 auto;
+  width: 1.05rem;
+  height: 1.05rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: 50%;
+  background: var(--surface);
+  transition: background-color 150ms var(--ease), border-color 150ms var(--ease),
+    box-shadow 150ms var(--ease);
+}
+
+.choice__name {
+  font-size: var(--t-base);
+  color: var(--ink);
+}
+
+.choice__item:has(input:checked) {
+  border-color: var(--wax);
+  background: var(--wax-wash);
+  box-shadow: 0 0 0 1px var(--wax);
+}
+
+.choice__item:has(input:checked) .choice__mark {
+  background: var(--wax);
+  border-color: var(--wax);
+  box-shadow: inset 0 0 0 2px var(--wax-wash);
+}
+
+.choice__item:has(input:focus-visible) {
+  outline: 2px solid var(--indigo);
+  outline-offset: 2px;
+}
 
 /* Ожидание */
 

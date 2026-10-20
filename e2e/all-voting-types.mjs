@@ -100,12 +100,12 @@ async function setRankingOrder(page, order, alternatives) {
   }
 }
 
-/** То же для формы с ничьями: строки здесь `.tie-slot`, кнопки без имени. */
+/** То же для формы с ничьями: строки здесь `.tie-row`, кнопки без имени. */
 async function setTieOrder(page, order, alternatives) {
   for (let target = 0; target < order.length; target += 1) {
     const name = alternatives[order[target]];
     for (let guard = 0; guard < order.length + 2; guard += 1) {
-      const slots = page.locator('.tie-slot');
+      const slots = page.locator('.tie-row');
       const count = await slots.count();
       let current = -1;
       for (let index = 0; index < count; index += 1) {
@@ -142,7 +142,7 @@ async function setTieOrder(page, order, alternatives) {
 async function tieAll(page, names) {
   if (names.length !== 3) throw new Error('tieAll рассчитан ровно на три альтернативы');
   const [a, b, c] = names;
-  const chips = page.locator('.tie-slot__body .chip');
+  const chips = page.locator('.tie-row__body .chip');
   const click = async (name) => {
     await chips.filter({ hasText: name }).first().click();
     await page.waitForTimeout(150);
@@ -150,9 +150,9 @@ async function tieAll(page, names) {
   for (const name of [b, a, a, c, b, c]) {
     await click(name);
   }
-  const size = await page.locator('.tie-slot--tied .chip').count();
+  const size = await page.locator('.tie-row--tied .chip').count();
   if (size !== 3) {
-    const slots = await page.locator('.tie-slot').allInnerTexts();
+    const slots = await page.locator('.tie-row').allInnerTexts();
     throw new Error(`в группе ${size} элементов вместо 3; слоты: ${JSON.stringify(slots)}`);
   }
 }

@@ -43,7 +43,6 @@ export function SingleChoiceInput({
             />
             <span className="choice__mark" aria-hidden="true" />
             <span className="choice__name">{name}</span>
-            <span className="choice__code mono">{String(index).padStart(2, '0')}</span>
           </label>
         ))}
       </div>
