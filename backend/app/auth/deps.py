@@ -59,7 +59,7 @@ class LobbyAccess:
 _USER_SQL = "SELECT id, username, role, created_at FROM users WHERE id = $1"
 _LOBBY_SQL = """
 SELECT l.id, l.owner_id, l.title, l.description, l.voting_type, l.alternatives,
-       l.experts_required, l.status, l.score_min, l.score_max,
+       l.experts_required, l.status, l.score_min, l.score_max, l.share_results,
        l.created_at, l.completed_at,
        (SELECT COUNT(*) FROM lobby_participants p
          WHERE p.lobby_id = l.id AND p.token_used) AS joined_count,

@@ -147,6 +147,12 @@ export interface LobbySummary {
   invite_token: string | null;
   /** Приглашение принято (`token_used`) — карточка в разделе «Участвую». */
   joined: boolean;
+  /**
+   * Итоги сессии видны участникам, а не только организатору. При `false`
+   * эксперту страница итогов отвечает отказом — статус «завершено» при этом
+   * остаётся общедоступным.
+   */
+  share_results: boolean;
   joined_count: number;
   submitted_count: number;
 }
@@ -173,6 +179,8 @@ export interface CreateLobbyRequest {
   open_links?: number;
   score_min?: number | null;
   score_max?: number | null;
+  /** Показывать итоги участникам, а не только организатору (по умолчанию — да). */
+  share_results?: boolean;
 }
 
 /** Тело `POST /lobbies/{id}/invite`: хотя бы одно из трёх полей должно быть непустым. */

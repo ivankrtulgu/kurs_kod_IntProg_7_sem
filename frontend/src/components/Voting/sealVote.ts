@@ -1,14 +1,13 @@
 /**
  * §5.3 — превращение черновика в одну замаскированную строку.
  *
- * Порядок здесь нельзя переставлять, потому что поправка T_k (§4.3) обязана
- * считаться по **итоговым целым** рангам, а не по полуцелым средним рангам, которые
- * отдал компонент ввода:
- *
- *   1. восстановить группы неразличимых альтернатив из вектора рангов;
- *   2. `integerizeTieRanks` (§4.5, Largest-Remainder) — целые ранги `1…M`;
- *   3. `tieCorrection` по тем же целым рангам — единственный источник T_k;
- *   4. замаскировать **этот** вектор, а не исходный черновик.
+ * Для `ranking_with_ties` стандартизированные ранги полуцелые (пара на местах
+ * 2–3 → 2.5), а доли — только целые. Поэтому вектор передаётся в масштабе 2:
+ * группа из `t` альтернатив, начинающаяся с места `k`, даёт `2k + t − 1`, и
+ * любая ничья сохраняется без округления. Сервер делит готовые суммы обратно на
+ * 2, так что в результатах видны настоящие средние ранги. Поправка T_k (§4.3)
+ * считается по тому же вектору: равенство рангов внутри группы от масштаба не
+ * зависит.
  *
  * Для `scores` шагов два: вектором, который маскируется под `kind='value'`, остаются
  * сами ОЦЕНКИ (они и есть голос), но из них же выводится ВТОРОЙ вектор — порядок,
@@ -27,7 +26,11 @@
  * ECDH-секретов пар (см. `smpc/protocol.ts`).
  */
 
-import { inducedRanksFromScores, integerizeTieRanks, type TieGroups } from '../../smpc/ranks';
+import {
+  doubledExactRanks,
+  inducedRanksFromScores,
+  type TieGroups,
+} from '../../smpc/ranks';
 import { buildMaskedVote, SmpcError, type PeerSlot } from '../../smpc/protocol';
 import { tieCorrection } from '../../smpc/tieCorrection';
 import type { SessionKeys } from '../../smpc/voteContext';
@@ -85,10 +88,11 @@ export function groupsFromValues(values: readonly number[]): TieGroups {
     .map(([, members]) => members);
 }
 
-/** Целые значения, по которым считаются и T_k, и маски оценок. */
+/** Значения, которые реально уходят в разбиение на доли. */
 export function finalValues(draft: VoteDraft, votingType: VotingType): number[] {
   if (votingType === 'ranking_with_ties') {
-    return integerizeTieRanks(draft.values.length, groupsFromValues(draft.values));
+    // Масштаб 2: сохраняет полуцелые средние ранги, не разводя пары.
+    return doubledExactRanks(draft.values.length, groupsFromValues(draft.values));
   }
   return [...draft.values];
 }

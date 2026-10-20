@@ -81,7 +81,11 @@ if (accessError !== null) {
         </div>
         <h2>Сессия уже завершена</h2>
         <p className="hint" style={{ marginTop: 'var(--s-4)' }}>
-          <Link to={`/lobbies/${lobbyId}/results`}>Посмотреть итоги</Link>
+          {lobby.is_owner || lobby.share_results ? (
+            <Link to={`/lobbies/${lobbyId}/results`}>Посмотреть итоги</Link>
+          ) : (
+            'Итоги скрыты организатором: они видны только ему.'
+          )}
         </p>
       </div>
     );

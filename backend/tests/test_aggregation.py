@@ -436,22 +436,22 @@ def test_ranking_totals_must_add_up_to_n_times_m_ranks() -> None:
 
 
 def test_ties_do_not_relax_the_sum_invariant() -> None:
-    # A tie group is announced by T_k, not by repeating a rank. The transmitted
-    # vector is a permutation of 1..M, so the fixed total STILL holds for
-    # ranking_with_ties -- this is the whole reason the guard is not narrowed there.
+    # The tie wire vector is scale-2 standardised ranks (see TIE_RANK_SCALE), so
+    # one expert sums to M(M+1) = 12 and three experts to 36. The fixed total
+    # STILL holds for ranking_with_ties -- this is why the guard applies there.
     validate_totals(
-        [3, 6, 9], "ranking_with_ties", experts_count=3, alternatives_count=3
+        [6, 12, 18], "ranking_with_ties", experts_count=3, alternatives_count=3
     )
     with pytest.raises(TotalsInvariantError) as broken:
         validate_totals(
-            [3, 4, 7], "ranking_with_ties", experts_count=3, alternatives_count=3
+            [6, 8, 14], "ranking_with_ties", experts_count=3, alternatives_count=3
         )
     assert broken.value.invariant == "ranking_total_sum"
-    # And the integerization that makes this true is sum-preserving. Note it is NOT
-    # always a permutation of 1..M: when every alternative is tied, [2.5,2.5,2.5]
-    # rounds to [2,2,2], which repeats a value and still sums to 6. The invariant
-    # relies on the sum, never on the permutation, which is why a test may not
-    # assert permutation-ness as a proxy for it.
+    # A ranked pair (places 1-2) becomes 3,3,6 on the wire: the half-integer
+    # average rank is preserved exactly instead of being rounded away.
+    assert sum([3, 3, 6]) == 12
+    # Largest-Remainder stays in use for the `scores` rank channel, where equal
+    # scores are the tie and the induced ranks must be integral.
     for exact in ([1.5, 1.5, 3.0], [1.0, 2.0, 3.0], [2.5, 2.5, 2.5]):
         assert sum(largest_remainder_ranks(exact)) == 6
     for exact in ([1.5, 1.5, 3.0], [1.0, 2.0, 3.0]):

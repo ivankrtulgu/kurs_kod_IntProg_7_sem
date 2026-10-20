@@ -14,8 +14,8 @@ from app.services.aggregation import Direction, Method
 class RankingItem(BaseModel):
     index: int
     name: str
-    total: int
-    borda: int | None
+    total: float
+    borda: float | None
     position: int
 
 
@@ -24,8 +24,8 @@ class Results(BaseModel):
     voting_type: VotingType
     direction: Direction
     alternatives: list[str]
-    totals: dict[str, int]
-    borda_scores: dict[str, int] | None
+    totals: dict[str, float]
+    borda_scores: dict[str, float] | None
     concordance_w: float | None
     methods: list[Method]
     tie_correction_sum: int

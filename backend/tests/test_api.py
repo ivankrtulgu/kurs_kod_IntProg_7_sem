@@ -23,7 +23,6 @@ from __future__ import annotations
 import asyncpg
 import httpx
 
-from app.services.aggregation import largest_remainder_ranks
 from relay_flow import RelaySession
 
 #: Три слота: `MIN_EXPERTS = 3` в `app/models/lobbies.py` не даёт проверить меньше,
@@ -125,19 +124,23 @@ async def test_ties_produce_the_expected_correction_sum(
     """
     relay = await session(client, unique, voting_type="ranking_with_ties")
     # Эксперты 0 и 1 считают альтернативы A и B неразличимыми. Компонент ввода
-    # отдаёт стандартизованные средние ранги 1.5, 1.5, 3, а протокол целочислит
-    # их до перестановки 1..M Largest-Remainder'ом -- ровно тем кодом, что стоит в
-    # клиенте. Поэтому в сеть уходит ПЕРЕСТАНОВКА, а не повторы: сама ничья
-    # передаётся не рангами, а поправкой T_k, и сумма рангов остаётся 6.
-    tied = largest_remainder_ranks([1.5, 1.5, 3.0])
-    strict = largest_remainder_ranks([1.0, 2.0, 3.0])
+    # отдаёт стандартизованные средние ранги 1.5, 1.5, 3, а протокол передаёт их
+    # в масштабе 2 (2·r), потому что доли — целые: в сеть уходит 3, 3, 6, и
+    # сумма рангов эксперта равна 2·M(M+1)/2 = 12. Полуцелый ранг 1.5 теперь
+    # сохраняется в итоге (сумма на пару будет 5.5/2), а не разводится
+    # округлением, поэтому ничья видна и в суммах, и в T_k.
+    tied = [3, 3, 6]
+    strict = [2, 4, 6]
     values = [tied, tied, strict]
     tie_corrections = [6, 6, 0]
-    assert [sum(row) for row in values] == [6, 6, 6]
+    assert [sum(row) for row in values] == [12, 12, 12]
     artifacts = await relay.run(values, tie_corrections)
 
     assert artifacts.tie_sum == sum(tie_corrections) == 12
-    expected = [sum(values[expert][alt] for expert in range(EXPERTS)) for alt in range(3)]
+    # Сервер публикует суммы обратно в шкале средних рангов (делит на 2).
+    expected = [
+        sum(values[expert][alt] for expert in range(EXPERTS)) / 2 for alt in range(3)
+    ]
     assert artifacts.totals == expected
 
 

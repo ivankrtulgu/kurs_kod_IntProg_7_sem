@@ -45,7 +45,7 @@ router = APIRouter(prefix="/lobbies", tags=["lobbies"])
 
 _LIST_SQL = """
 SELECT l.id, l.owner_id, l.title, l.description, l.voting_type, l.status, l.experts_required,
-       l.alternatives, l.created_at, l.completed_at,
+       l.alternatives, l.share_results, l.created_at, l.completed_at,
        (SELECT COUNT(*) FROM lobby_participants p
          WHERE p.lobby_id = l.id AND p.token_used) AS joined_count,
        (SELECT COUNT(DISTINCT s.slot_index) FROM masked_shares s
@@ -154,6 +154,7 @@ def _summary(lobby: asyncpg.Record, user_id: int) -> LobbySummary:
         # повторно выдать уже погашенный.
         invite_token=lobby["my_invite_token"],
         joined=bool(lobby["my_joined"]),
+        share_results=bool(lobby["share_results"]),
     )
 
 
@@ -209,8 +210,8 @@ async def create_lobby(
         lobby = await conn.fetchrow(
             """
             INSERT INTO lobbies (owner_id, title, description, voting_type, alternatives,
-                                 experts_required, score_min, score_max)
-            VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)
+                                 experts_required, score_min, score_max, share_results)
+            VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9)
             RETURNING *
             """,
             user.id,
@@ -221,6 +222,7 @@ async def create_lobby(
             payload.experts_required,
             score_min,
             score_max,
+            payload.share_results,
         )
         # Сначала безымянные слоты, затем именные: владельцу полезнее получить
         # «место на любого» раньше, чем расходуемое именное (как и в /invite).

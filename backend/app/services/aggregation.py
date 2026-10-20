@@ -20,6 +20,14 @@ RANKING_TYPES: Final[frozenset[str]] = frozenset({"ranking", "ranking_with_ties"
 #: ``is_ranking``. Conflating the two is what made the server demand a tie
 #: aggregate from lobbies that have no ties at all.
 TIES_VOTING_TYPE: Final[str] = "ranking_with_ties"
+#: Client-side scale of the transmitted standardised ranks. A tie group of ``t``
+#: alternatives starting at place ``k`` has the average rank ``k + (t-1)/2``,
+#: which is half-integer whenever ``t`` is even. Additive shares are integers, so
+#: the client multiplies every rank by 2 -- the whole vector stays integral, the
+#: sum becomes ``n(n+1)`` per expert, and the server divides the totals back by 2
+#: before publishing them. Without the scale a pair on places 2-3 would have to
+#: be rounded, and the tie would silently disappear from the outcome.
+TIE_RANK_SCALE: Final[int] = 2
 #: The ONE non-ranking voting type that still reports Kendall W, because its
 #: clients send a SECOND masked channel: the ranking each expert's scores imply.
 #: Deliberately excludes ``single_choice``: with one choice per expert every
@@ -49,8 +57,8 @@ _DIRECTIONS: Final[dict[str, Direction]] = {
 
 class RankingEntry(TypedDict):
     index: int
-    total: int
-    borda: int | None
+    total: float
+    borda: float | None
     position: int
 
 
@@ -118,6 +126,25 @@ def carries_tie_correction(voting_type: str) -> bool:
     return voting_type == TIES_VOTING_TYPE or uses_rank_channel(voting_type)
 
 
+def rank_scale(voting_type: str) -> int:
+    """Wire scale of the rank vector: 2 for ``ranking_with_ties``, 1 elsewhere."""
+    return TIE_RANK_SCALE if has_ties(voting_type) else 1
+
+
+def unscaled_rank_totals(totals: Sequence[int], voting_type: str) -> list[float]:
+    """Подготовить суммы к публикации: убрать клиентский масштаб рангов.
+
+    Для ``ranking_with_ties`` клиент присылает ранги, умноженные на 2 (см.
+    :data:`TIE_RANK_SCALE`), поэтому итоговые суммы тоже удвоены. Делим их
+    обратно; полуцелые значения (например, 5.5) — законный результат, а не
+    ошибка. У остальных типов масштаб 1 и значения остаются целыми.
+    """
+    scale = rank_scale(voting_type)
+    if scale == 1:
+        return [float(total) for total in totals]
+    return [total / scale for total in totals]
+
+
 def direction_for(voting_type: str) -> Direction:
     """D3: ranking types prefer the smaller total, scores/choice the larger one."""
     try:
@@ -157,8 +184,16 @@ def sum_values(rows: Iterable[Sequence[int]]) -> list[int]:
     return totals
 
 
-def borda_scores(totals: Sequence[int], experts_count: int, alternatives_count: int) -> list[int]:
-    """Borda (section 4.6): s_j = sum_i (n - r_ij) = N*n - R_j. Higher is better."""
+def borda_scores(
+    totals: Sequence[float], experts_count: int, alternatives_count: int
+) -> list[float]:
+    """Borda (section 4.6): s_j = sum_i (n - r_ij) = N*n - R_j. Higher is better.
+
+    ``totals`` are already in the published scale: for ``ranking_with_ties`` the
+    caller divided the doubled wire sums by :data:`TIE_RANK_SCALE`, so Borda
+    scores of tied groups may be fractional (e.g. 3.5) -- exactly like the
+    average ranks they are built from.
+    """
     if experts_count < 1:
         raise ValueError("experts_count must be >= 1")
     if len(totals) != alternatives_count:
@@ -182,7 +217,7 @@ def tie_correction(group_sizes: Iterable[int]) -> int:
 
 
 def kendall_w(
-    totals: Sequence[int],
+    totals: Sequence[float],
     experts_count: int,
     alternatives_count: int,
     tie_correction_sum: int,
@@ -208,8 +243,8 @@ def kendall_w(
 
 
 def build_ranking(
-    totals: Sequence[int],
-    borda: Sequence[int] | None,
+    totals: Sequence[float],
+    borda: Sequence[float] | None,
     direction: Direction,
 ) -> list[RankingEntry]:
     """Final order (section 4.7): sort by total, ties broken by index ascending."""
@@ -264,12 +299,13 @@ def largest_remainder_ranks(exact_values: Sequence[float]) -> list[int]:
 #
 #     ranking / ranking_with_ties:  каждый экспект даёт перестановку рангов
 #         1..M, то есть ровно M(M+1)/2; отсюда sum_j totals[j] = N·M·(M+1)/2.
-#         Для ranking_with_ties это верно ПОТОМУ, что полуцелые средние ранги
-#         §4.2 перед разбиением приводятся к целым по правилу Largest-Remainder
-#         (§4.5), которое по построению сохраняет сумму n(n+1)/2 без изменения
-#         (см. ``largest_remainder_ranks`` и ``frontend/src/smpc/ranks.ts``:
-#         ``verifyIntegerized`` требует ровно ``target``). Ничьи меняют
-#         распределение рангов по альтернативам, но не их сумму.
+#         Для ranking_with_ties клиент передаёт стандартизированные ранги в
+#         масштабе 2 (TIE_RANK_SCALE): точный средний ранг группы k..k+t−1
+#         равен k + (t−1)/2 и полуцелый при чётном t, а доли — целые. После
+#         умножения на 2 вектор снова целый, а его сумма равна M(M+1); поэтому
+#         ожидаемая сумма столбцов для этого типа — N·M·(M+1). Сервер делит
+#         опубликованные суммы обратно на 2, и ничья из двух альтернатив
+#         сохраняется (5.5), вместо того чтобы исчезнуть при округлении.
 #     single_choice:                  у каждого эксперта ровно одна единица и
 #         M−1 нулей, поэтому sum_j totals[j] = N.
 #     scores:                         единственной константы для СУММЫ нет —
@@ -352,19 +388,16 @@ def validate_totals(
     values = _require_integral_totals(totals)
 
     if is_ranking(voting_type):
-        # This holds for BOTH ranking types, ties included, and the reason is the
-        # integerization step: a tied group of t alternatives sharing positions
-        # k..k+t-1 gets the standardized average rank, and Largest-Remainder then
-        # rounds the vector back to integers while preserving the sum. That
-        # preservation is by construction -- see
-        # `test_largest_remainder_always_preserves_the_expert_rank_sum` -- so every
-        # expert's transmitted vector still adds up to M(M+1)/2 even when the
-        # declaration of a tie is carried entirely by T_k. (The result is not always
-        # a permutation: if every alternative is tied, [2.5, 2.5, 2.5] becomes
-        # [2, 2, 2]. Only the sum is guaranteed, and only the sum is asserted here.)
-        # A total below that is a dropped or double-counted share, which is exactly
-        # what must be refused.
-        expected = expected_rank_total_sum(experts_count, alternatives_count)
+        # This holds for BOTH ranking types, ties included, but with a twist for
+        # `ranking_with_ties`: its wire vectors are scaled by 2 (see
+        # TIE_RANK_SCALE), because exact average ranks are half-integer. Every
+        # expert's transmitted vector therefore adds up to 2*M(M+1)/2 = M(M+1),
+        # and the group total to N*M*(M+1). `ranking` keeps the plain
+        # N*M*(M+1)/2. A total below that is a dropped or double-counted share,
+        # which is exactly what must be refused.
+        expected = rank_scale(voting_type) * expected_rank_total_sum(
+            experts_count, alternatives_count
+        )
         observed = sum(values)
         if observed != expected:
             raise TotalsInvariantError(

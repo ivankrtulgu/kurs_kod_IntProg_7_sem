@@ -127,7 +127,7 @@ export function LobbyDetails({ lobby }: { lobby: LobbyDetail }): JSX.Element {
               Голосовать
             </button>
           ) : null}
-          {isCompleted ? (
+          {isCompleted && (lobby.is_owner || lobby.share_results) ? (
             <button
               type="button"
               className="btn btn--primary"
@@ -220,10 +220,14 @@ export function LobbyDetails({ lobby }: { lobby: LobbyDetail }): JSX.Element {
       {isOwner ? <InvitationList lobby={lobby} /> : null}
 
       {!isOwner && isCompleted ? (
-        <p className="note note--ok">
-          Сессия завершена.{' '}
-          <Link to={`/lobbies/${lobby.id}/results`}>Посмотреть итоговый рейтинг и W</Link>.
-        </p>
+        lobby.share_results ? (
+          <p className="note note--ok">
+            Сессия завершена.{' '}
+            <Link to={`/lobbies/${lobby.id}/results`}>Посмотреть итоговый рейтинг и W</Link>.
+          </p>
+        ) : (
+          <p className="note">Сессия завершена. Итоги скрыты организатором: они видны только ему.</p>
+        )
       ) : null}
     </div>
   );

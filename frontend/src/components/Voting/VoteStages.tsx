@@ -15,7 +15,7 @@ import { Link } from 'react-router-dom';
 import type { UsePeers } from '../../hooks/usePeers';
 import type { UseWebSocket } from '../../hooks/useWebSocket';
 import type { SealedVote } from '../../store/expertSession';
-import type { LobbyDetail, VoteDraft } from '../../types';
+import type { LobbyDetail, LobbySummary, VoteDraft } from '../../types';
 import { BarrierWait } from './BarrierWait';
 import { KeyLostNotice } from './KeyLostNotice';
 import { PhaseOneForm } from './PhaseOneForm';
@@ -144,7 +144,7 @@ function DraftSavedPanel({
 }
 
 /** Экран завершённой сессии: голосовать больше нечего, есть только итог. */
-function ResultsReadyPanel({ lobbyId }: { lobbyId: number }): JSX.Element {
+function ResultsReadyPanel({ lobby }: { lobby: LobbySummary }): JSX.Element {
   return (
     <section className="card stack" aria-labelledby="vote-done-title">
       <div className="card__head stack stack--tight">
@@ -158,10 +158,14 @@ function ResultsReadyPanel({ lobbyId }: { lobbyId: number }): JSX.Element {
         хранились и не показываются — виден только общий рейтинг и согласованность группы.
       </p>
       <div className="btn-row">
-        <Link className="btn btn--primary" to={`/lobbies/${String(lobbyId)}/results`}>
-          Смотреть результаты
-        </Link>
-        <Link className="btn btn--ghost" to={`/lobbies/${String(lobbyId)}`}>
+        {lobby.is_owner || lobby.share_results ? (
+          <Link className="btn btn--primary" to={`/lobbies/${String(lobby.id)}/results`}>
+            Смотреть результаты
+          </Link>
+        ) : (
+          <span className="hint">Итоги скрыты организатором: они видны только ему.</span>
+        )}
+        <Link className="btn btn--ghost" to={`/lobbies/${String(lobby.id)}`}>
           К лобби
         </Link>
       </div>
@@ -216,7 +220,7 @@ export function VoteStages(props: VoteStagesProps): JSX.Element {
   }
 
   if (completed) {
-    return <ResultsReadyPanel lobbyId={lobby.id} />;
+    return <ResultsReadyPanel lobby={lobby} />;
   }
 
   if (sealed === null) {

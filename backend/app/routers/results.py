@@ -34,6 +34,7 @@ from app.services.aggregation import (
     is_ranking,
     kendall_w,
     methods_for,
+    unscaled_rank_totals,
     uses_rank_channel,
     validate_totals,
 )
@@ -190,9 +191,9 @@ async def compute_and_store_results(
             detail=f"expected {experts_count} submitted rows, found {len(shares)}",
         )
 
-    totals = masked_totals(shares, alternatives_count)
+    raw_totals = masked_totals(shares, alternatives_count)
     _refuse_impossible_totals(
-        totals,
+        raw_totals,
         voting_type=voting_type,
         experts_count=experts_count,
         alternatives_count=alternatives_count,
@@ -200,6 +201,11 @@ async def compute_and_store_results(
         score_max=lobby["score_max"],
         lobby_id=lobby_id,
     )
+    # Проверка выше работает в масштабе провода: у `ranking_with_ties` суммы
+    # удвоены клиентом (см. TIE_RANK_SCALE), и инвариант ожидает удвоенную
+    # величину. Публикуются же настоящие средние ранги, поэтому масштаб снимается
+    # здесь и только здесь: Borda и W обязаны видеть те же числа, что и читатель.
+    totals = unscaled_rank_totals(raw_totals, voting_type)
     # T_k is meaningful where ties exist: `ranking_with_ties` (from its own
     # ranking vector) and `scores` (from the ranking its scores imply). Both carry
     # a masked correction; the other two types store NULL and the sum is exactly 0.
@@ -221,11 +227,11 @@ async def compute_and_store_results(
     # for `scores` they come from the second masked channel, which each client
     # filled with the ranking its own scores imply. No other type has a ranking to
     # correlate orderings over.
-    w_totals: list[int] | None
+    w_totals: list[float] | None
     if is_ranking(voting_type):
         w_totals = totals
     elif uses_rank_channel(voting_type):
-        w_totals = masked_rank_totals(
+        raw_rank_totals = masked_rank_totals(
             shares, alternatives_count, needs_rank_channel=True
         )
         # The same rank-sum invariant a ranking lobby is held to: every expert's
@@ -233,7 +239,7 @@ async def compute_and_store_results(
         # corrupt (or was built wrong), and publishing a W from it would be a lie,
         # so it is refused exactly like an impossible score/rank total.
         _refuse_impossible_totals(
-            w_totals,
+            raw_rank_totals,
             voting_type="ranking",
             experts_count=experts_count,
             alternatives_count=alternatives_count,
@@ -241,6 +247,7 @@ async def compute_and_store_results(
             score_max=None,
             lobby_id=lobby_id,
         )
+        w_totals = unscaled_rank_totals(raw_rank_totals, voting_type="ranking")
     else:
         w_totals = None
     concordance_w = (
@@ -273,6 +280,13 @@ async def get_results(
             status_code=status.HTTP_409_CONFLICT,
             detail="results are available only after the lobby is completed",
         )
+    # Владелец может скрыть итоги от участников: эксперт получает 403, а факт
+    # завершения всё равно остаётся общедоступным (стадии по WebSocket не меняются).
+    if not access.is_owner and not access.lobby["share_results"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="the owner has hidden the results from participants",
+        )
     pool = get_pool()
     stored = await pool.fetchrow(_STORED_RESULTS_SQL, lobby_id)
     if stored is None:
@@ -298,8 +312,8 @@ async def get_results(
         voting_type=access.lobby["voting_type"],
         direction=direction_for(voting_type),
         alternatives=alternatives,
-        totals=_as_int_map(stored["totals"]),
-        borda_scores=_as_int_map(stored["borda_scores"]),
+        totals=_as_number_map(stored["totals"]),
+        borda_scores=_as_number_map(stored["borda_scores"]),
         concordance_w=stored["concordance_w"],
         methods=methods_for(voting_type),
         tie_correction_sum=tie_correction_sum,
@@ -331,11 +345,22 @@ async def get_audit(
     ]
 
 
-def _as_int_map(raw: Any) -> dict[str, int] | None:
-    """JSONB object keyed by alternative_index (see section 2 key-naming rule)."""
+def _as_number_map(raw: Any) -> dict[str, float] | None:
+    """JSONB object keyed by alternative_index (see section 2 key-naming rule).
+
+    Values may be half-integer for ``ranking_with_ties`` (a pair tied on places
+    2-3 leaves 5.5), so they are kept as floats; integral ones are converted to
+    ``int`` only to keep the JSON free of a pointless ``.0``.
+    """
     if raw is None:
         return None
-    return {str(key): int(value) for key, value in raw.items()}
+    return {str(key): _number(value) for key, value in raw.items()}
+
+
+def _number(value: Any) -> float:
+    """Число из JSONB: ``5`` остаётся ``5``, ``5.5`` — остаётся ``5.5``."""
+    number = float(value)
+    return int(number) if number.is_integer() else number
 
 
 def _with_names(raw: list[dict[str, Any]], alternatives: list[str]) -> list[RankingItem]:
@@ -344,8 +369,8 @@ def _with_names(raw: list[dict[str, Any]], alternatives: list[str]) -> list[Rank
         RankingItem(
             index=int(item["index"]),
             name=alternatives[int(item["index"])],
-            total=int(item["total"]),
-            borda=None if item["borda"] is None else int(item["borda"]),
+            total=_number(item["total"]),
+            borda=None if item["borda"] is None else _number(item["borda"]),
             position=int(item["position"]),
         )
         for item in raw

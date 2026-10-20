@@ -112,6 +112,11 @@ class LobbyCreate(BaseModel):
     open_links: int = Field(default=0, ge=0, le=MAX_INVITES)
     score_min: int | None = None
     score_max: int | None = None
+    #: Показывать итоги участникам, а не только владельцу. По умолчанию включено:
+    #: это прежнее поведение. Если организатор снимает галочку, GET /results
+    #: отвечает эксперту 403 — факт завершения остаётся общедоступным, а его
+    #: содержимое видит только владелец.
+    share_results: bool = True
 
     @field_validator("invited_user_ids")
     @classmethod
@@ -242,6 +247,10 @@ class LobbySummary(BaseModel):
     #: `True`, если приглашение уже принято (`token_used`). По нему карточка
     #: попадает в «Участвую», а не в «Приглашения».
     joined: bool
+    #: Итоги сессии видны участникам, а не только организатору. Дефолт TRUE —
+    #: прежнее поведение; при False эксперт в карточке не видит кнопку итогов,
+    #: а GET /results для него отвечает 403.
+    share_results: bool
 
 
 class LobbyDetail(LobbySummary):

@@ -43,6 +43,7 @@ EXPECTED_LIST_KEYS = frozenset(
         "my_slot",
         "invite_token",
         "joined",
+        "share_results",
     }
 )
 

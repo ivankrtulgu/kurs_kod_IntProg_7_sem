@@ -63,6 +63,9 @@ export function CreateLobbyForm(): JSX.Element {
   const [openLinks, setOpenLinks] = useState(0);
   const [scoreMin, setScoreMin] = useState(1);
   const [scoreMax, setScoreMax] = useState(5);
+  // Итоги по умолчанию видны всем участникам; галочка лишь позволяет владельцу
+  // скрыть их (страница итогов останется доступной только ему).
+  const [shareResults, setShareResults] = useState(true);
   const [errors, setErrors] = useState<Errors>({});
 
   const { run, pending, error: submitError } = useMutation(createLobby);
@@ -170,6 +173,7 @@ export function CreateLobbyForm(): JSX.Element {
       open_links: openLinks,
       score_min: isScores ? scoreMin : null,
       score_max: isScores ? scoreMax : null,
+      share_results: shareResults,
     };
 
     const lobby = await run(request);
@@ -398,6 +402,24 @@ export function CreateLobbyForm(): JSX.Element {
           <span className="hint">
             Если не знаете, кто именно придёт: такую ссылку откроет любой
             зарегистрированный и станет участником.
+          </span>
+        </div>
+
+        <div className="hairline" />
+
+        <div className="field">
+          <label className="check" htmlFor="lobby-share-results">
+            <input
+              id="lobby-share-results"
+              type="checkbox"
+              checked={shareResults}
+              onChange={(event) => setShareResults(event.target.checked)}
+            />
+            Показывать итоги участникам
+          </label>
+          <span className="hint">
+            Если выключить: факт завершения участники увидят (статус «завершено»),
+            но страницу итогов откроет только организатор — экспертам она ответит отказом.
           </span>
         </div>
       </section>
